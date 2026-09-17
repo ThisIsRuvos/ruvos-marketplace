@@ -8,6 +8,10 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 
+from ruvos_google_chat_mcp.app_message_registry import (
+    extract_message_name_from_app_send_result,
+    mark_app_sent_message,
+)
 from ruvos_google_chat_mcp.chat_client import ChatMcpError, call_chatmcp_tool
 from ruvos_google_chat_mcp.chat_rest_client import (
     ChatRestError,
@@ -363,9 +367,14 @@ def register_tools(mcp: FastMCP) -> None:
         if thread_id is not None:
             arguments["threadId"] = thread_id
         try:
-            return await call_chatmcp_tool(access_token, "send_message", arguments)
+            result = await call_chatmcp_tool(access_token, "send_message", arguments)
         except ChatMcpError as exc:
             raise PermissionError(str(exc)) from exc
+
+        message_name = extract_message_name_from_app_send_result(result)
+        if message_name:
+            await mark_app_sent_message(message_name)
+        return result
 
     @mcp.tool(
         name="edit_message",

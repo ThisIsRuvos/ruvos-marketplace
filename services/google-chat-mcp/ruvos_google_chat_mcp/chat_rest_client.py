@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from ruvos_google_chat_mcp.app_message_registry import is_app_sent_message
 from ruvos_google_chat_mcp.config import (
     CHAT_API_URL,
     CHAT_MEMBERSHIPS_READONLY_SCOPE,
@@ -18,6 +19,11 @@ from ruvos_google_chat_mcp.config import (
 )
 
 _READ_TIMESTAMP = "1970-01-01T00:00:00Z"
+
+APP_BOT_MESSAGE_ERROR = (
+    "Cannot edit/delete: message was not authored by you "
+    "(app/bot messages are not supported in this wave)."
+)
 
 
 class ChatRestError(Exception):
@@ -186,7 +192,7 @@ async def edit_message(
 
     user = await get_authenticated_user(access_token, timeout=timeout)
     existing = await get_message(access_token, resource_name, timeout=timeout)
-    _assert_user_owns_message(existing, user)
+    await _assert_user_can_mutate_message(resource_name, existing, user)
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.patch(
@@ -234,7 +240,7 @@ async def delete_message(
 
     user = await get_authenticated_user(access_token, timeout=timeout)
     existing = await get_message(access_token, resource_name, timeout=timeout)
-    _assert_user_owns_message(existing, user)
+    await _assert_user_can_mutate_message(resource_name, existing, user)
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.delete(
@@ -519,6 +525,17 @@ def _normalize_thread_name(thread_id: str) -> str:
     )
 
 
+async def _assert_user_can_mutate_message(
+    message_name: str,
+    message: dict[str, Any],
+    authenticated_user: dict[str, Any],
+) -> None:
+    """Shared edit/delete gate: app-send registry, then sender ownership."""
+    if await is_app_sent_message(message_name):
+        raise ChatRestError(APP_BOT_MESSAGE_ERROR)
+    _assert_user_owns_message(message, authenticated_user)
+
+
 def _assert_user_owns_message(
     message: dict[str, Any],
     authenticated_user: dict[str, Any],
@@ -530,17 +547,32 @@ def _assert_user_owns_message(
             "Cannot edit/delete: message has no sender (fail closed)."
         )
 
-    sender_type = sender.get("type")
-    if sender_type != "HUMAN":
-        raise ChatRestError(
-            "Cannot edit/delete: message was not authored by you "
-            "(app/bot messages are not supported in this wave)."
-        )
+    if _is_app_or_bot_sender(sender):
+        raise ChatRestError(APP_BOT_MESSAGE_ERROR)
 
     if not _sender_matches_authenticated_user(sender, authenticated_user):
         raise ChatRestError(
             "Cannot edit/delete: message was not authored by the authenticated user."
         )
+
+
+def _is_app_or_bot_sender(sender: dict[str, Any]) -> bool:
+    """Return True when REST sender metadata indicates an app/bot author."""
+    sender_type = sender.get("type")
+    if sender_type != "HUMAN":
+        return True
+
+    sender_name = sender.get("name")
+    if not isinstance(sender_name, str) or not sender_name.strip():
+        return True
+
+    normalized_name = sender_name.strip()
+    if normalized_name.startswith("bots/"):
+        return True
+    if not normalized_name.startswith("users/"):
+        return True
+
+    return False
 
 
 def _sender_matches_authenticated_user(

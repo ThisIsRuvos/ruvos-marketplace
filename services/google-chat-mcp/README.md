@@ -75,7 +75,7 @@ Interactive Chat app features (slash commands, cards, webhooks) are **not** expo
 | `mark_as_read` / `mark_as_unread` | Update read state via Chat REST; `chat.users.readstate` |
 | `send_message` | User-authored send via Chat REST; `chat.messages.create` + `chat.messages` |
 | `app_send_message` | App Send via Chat MCP proxy (unchanged chatmcp path) |
-| `edit_message` / `delete_message` | User-authored only; GET message + verify sender via OAuth userinfo (`sub` ↔ numeric `users/{id}`, email aliases); `chat.messages` |
+| `edit_message` / `delete_message` | User REST send only; fail closed before mutate via app-send registry + sender checks (`sub` ↔ numeric `users/{id}`, email aliases, reject `bots/` / non-`users/`); `chat.messages` |
 
 ## OAuth scopes
 
@@ -206,7 +206,7 @@ After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}
 5. `mark_as_read` / `mark_as_unread` — once each
 6. `send_message` — appears as the human in Chat UI (not App · for You)
 7. `app_send_message` — still shows App · for You badge
-8. `edit_message` / `delete_message` — on a user `send_message` result; reject app-authored
+8. `edit_message` / `delete_message` — on a user `send_message` result succeed; on an `app_send_message` result fail with app/bot error (no PATCH/DELETE)
 9. Existing `search_conversations` / `list_messages` still green
 
 ## `open_direct_message` failure modes
