@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 
-from ruvos_google_chat_mcp.chat_client import call_chatmcp_tool
+from ruvos_google_chat_mcp.chat_client import ChatMcpError, call_chatmcp_tool
+from ruvos_google_chat_mcp.chat_rest_client import ChatRestError, setup_direct_message
+from ruvos_google_chat_mcp.people_client import PeopleApiError, search_directory_people
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _require_user_token() -> tuple[str, str]:
@@ -23,14 +28,199 @@ def _require_user_token() -> tuple[str, str]:
     return token.token, str(subject)
 
 
+def _looks_like_email(value: str) -> bool:
+    return bool(_EMAIL_RE.match(value.strip()))
+
+
+def _extract_conversations(result: Any) -> list[dict[str, Any]]:
+    if isinstance(result, dict):
+        conversations = result.get("conversations")
+        if isinstance(conversations, list):
+            return [c for c in conversations if isinstance(c, dict)]
+    return []
+
+
+def _conversation_id(conversation: dict[str, Any]) -> str | None:
+    for key in ("conversationId", "name", "id"):
+        value = conversation.get(key)
+        if isinstance(value, str) and value.startswith("spaces/"):
+            return value
+    return None
+
+
+async def _resolve_single_email(
+    access_token: str,
+    query_or_email: str,
+) -> dict[str, Any]:
+    """Resolve a query or email to one person, or return ambiguous candidates."""
+    value = query_or_email.strip()
+    if not value:
+        raise ValueError("query_or_email must not be empty.")
+
+    if _looks_like_email(value):
+        return {"email": value.lower()}
+
+    search = await search_directory_people(access_token, value)
+    people = search.get("people") or []
+    if not people:
+        return {
+            "status": "no_match",
+            "message": f"No directory matches for '{value}'.",
+            "people": [],
+        }
+
+    unique_emails: list[str] = []
+    seen: set[str] = set()
+    for person in people:
+        email = person.get("email")
+        if isinstance(email, str) and email.lower() not in seen:
+            seen.add(email.lower())
+            unique_emails.append(email)
+
+    if len(unique_emails) == 1:
+        return {"email": unique_emails[0]}
+
+    return {
+        "status": "ambiguous",
+        "message": (
+            f"Multiple directory matches for '{value}'. "
+            "Pick one email and retry with find_direct_message or open_direct_message."
+        ),
+        "candidates": people,
+    }
+
+
+async def _find_existing_dm(
+    access_token: str,
+    email: str,
+) -> dict[str, Any]:
+    """Search for an existing 1:1 DM with the given email."""
+    result = await call_chatmcp_tool(
+        access_token,
+        "search_conversations",
+        {"participants": [email]},
+    )
+    conversations = _extract_conversations(result)
+    for conversation in conversations:
+        conversation_id = _conversation_id(conversation)
+        if conversation_id:
+            return {
+                "status": "found",
+                "conversationId": conversation_id,
+                "conversation": conversation,
+            }
+
+    return {
+        "status": "no_existing_dm",
+        "message": f"No existing direct message with {email}.",
+        "email": email,
+    }
+
+
 def register_tools(mcp: FastMCP) -> None:
-    """Register the chat-min tool surface on the FastMCP server."""
+    """Register chat-min plus people/DM tools on the FastMCP server."""
+
+    @mcp.tool(
+        name="search_people",
+        description=(
+            "Search your Google Workspace directory for people by name, nickname, or "
+            "email. Use this before find_direct_message or open_direct_message when you "
+            "only have a name — never pass bare names into search_conversations.participants "
+            "(participants requires email addresses only)."
+        ),
+    )
+    async def search_people(
+        query: str,
+        page_size: int | None = None,
+        page_token: str | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        try:
+            return await search_directory_people(
+                access_token,
+                query,
+                page_size=page_size or 25,
+                page_token=page_token,
+            )
+        except PeopleApiError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="find_direct_message",
+        description=(
+            "Find an existing 1:1 Google Chat direct message with someone. Provide an "
+            "email, or a name/nickname query (which runs search_people first). If the "
+            "query is ambiguous, returns candidates — never guesses. Does not create a "
+            "new DM; use open_direct_message to create one."
+        ),
+    )
+    async def find_direct_message(
+        query_or_email: str,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        try:
+            resolved = await _resolve_single_email(access_token, query_or_email)
+        except PeopleApiError as exc:
+            raise PermissionError(str(exc)) from exc
+
+        if "email" not in resolved:
+            return resolved
+
+        try:
+            return await _find_existing_dm(access_token, resolved["email"])
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="open_direct_message",
+        description=(
+            "Open a 1:1 Google Chat direct message with someone by email or directory "
+            "query. Finds an existing DM first; if none exists, creates one via "
+            "spaces.setup as the authenticated user (exactly one other human — no "
+            "group chats or named spaces). Ambiguous queries return candidates instead "
+            "of guessing."
+        ),
+    )
+    async def open_direct_message(
+        query_or_email: str,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        try:
+            resolved = await _resolve_single_email(access_token, query_or_email)
+        except PeopleApiError as exc:
+            raise PermissionError(str(exc)) from exc
+
+        if "email" not in resolved:
+            return resolved
+
+        email = resolved["email"]
+        try:
+            existing = await _find_existing_dm(access_token, email)
+            if existing.get("status") == "found":
+                return {
+                    "status": "found",
+                    "conversationId": existing["conversationId"],
+                    "email": email,
+                    "created": False,
+                }
+
+            created = await setup_direct_message(access_token, email)
+            return {
+                "status": "opened",
+                "conversationId": created["conversationId"],
+                "email": email,
+                "created": True,
+            }
+        except (ChatMcpError, ChatRestError) as exc:
+            raise PermissionError(str(exc)) from exc
 
     @mcp.tool(
         name="search_conversations",
         description=(
-            "Search Google Chat conversations (spaces, DMs, group chats) by display "
-            "name or participants. Returns conversation metadata, not message content."
+            "Search Google Chat spaces and group chats by display name "
+            "(space_name_query). For finding people or DMs, use search_people then "
+            "find_direct_message or open_direct_message — do not pass bare names into "
+            "participants (email addresses only)."
         ),
     )
     async def search_conversations(
@@ -49,13 +239,17 @@ def register_tools(mcp: FastMCP) -> None:
             arguments["pageToken"] = page_token
         if participants is not None:
             arguments["participants"] = participants
-        return await call_chatmcp_tool(access_token, "search_conversations", arguments)
+        try:
+            return await call_chatmcp_tool(access_token, "search_conversations", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
 
     @mcp.tool(
         name="list_messages",
         description=(
             "List messages from a Google Chat conversation in Markdown format. "
-            "Requires a conversationId (e.g. spaces/AAAA...)."
+            "Requires a conversationId (e.g. spaces/AAAA...) from search_conversations, "
+            "find_direct_message, or open_direct_message."
         ),
     )
     async def list_messages(
@@ -78,7 +272,10 @@ def register_tools(mcp: FastMCP) -> None:
             arguments["startTime"] = start_time
         if end_time is not None:
             arguments["endTime"] = end_time
-        return await call_chatmcp_tool(access_token, "list_messages", arguments)
+        try:
+            return await call_chatmcp_tool(access_token, "list_messages", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
 
     @mcp.tool(
         name="search_messages",
@@ -100,13 +297,17 @@ def register_tools(mcp: FastMCP) -> None:
             arguments["pageSize"] = page_size
         if page_token is not None:
             arguments["pageToken"] = page_token
-        return await call_chatmcp_tool(access_token, "search_messages", arguments)
+        try:
+            return await call_chatmcp_tool(access_token, "search_messages", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
 
     @mcp.tool(
         name="send_message",
         description=(
             "Send a Google Chat message to a conversation. Supports Markdown formatting. "
-            "Use search_conversations to find conversationId values."
+            "Use search_conversations for spaces, or open_direct_message / "
+            "find_direct_message for DMs."
         ),
     )
     async def send_message(
@@ -121,4 +322,87 @@ def register_tools(mcp: FastMCP) -> None:
         }
         if thread_id is not None:
             arguments["threadId"] = thread_id
-        return await call_chatmcp_tool(access_token, "send_message", arguments)
+        try:
+            return await call_chatmcp_tool(access_token, "send_message", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="list_memberships",
+        description=(
+            "List members of a Google Chat space or group chat. Requires a known "
+            "conversationId (spaces/...) from search_conversations or a prior DM lookup."
+        ),
+    )
+    async def list_memberships(
+        conversation_id: str,
+        page_size: int | None = None,
+        page_token: str | None = None,
+        membership_filter: str | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        arguments: dict[str, Any] = {"conversationId": conversation_id}
+        if page_size is not None:
+            arguments["pageSize"] = page_size
+        if page_token is not None:
+            arguments["pageToken"] = page_token
+        if membership_filter is not None:
+            arguments["membershipFilter"] = membership_filter
+        try:
+            return await call_chatmcp_tool(access_token, "list_memberships", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="mark_as_read",
+        description=(
+            "Mark Google Chat conversations or threads as read for the authenticated "
+            "user. Provide conversationIds and/or threadIds from prior list/search "
+            "results."
+        ),
+    )
+    async def mark_as_read(
+        conversation_ids: list[str] | None = None,
+        thread_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        if not conversation_ids and not thread_ids:
+            raise ValueError(
+                "At least one of conversation_ids or thread_ids is required."
+            )
+        arguments: dict[str, Any] = {}
+        if conversation_ids is not None:
+            arguments["conversationIds"] = conversation_ids
+        if thread_ids is not None:
+            arguments["threadIds"] = thread_ids
+        try:
+            return await call_chatmcp_tool(access_token, "mark_as_read", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="mark_as_unread",
+        description=(
+            "Mark Google Chat conversations or threads as unread for the authenticated "
+            "user. Provide conversationIds and/or threadIds from prior list/search "
+            "results."
+        ),
+    )
+    async def mark_as_unread(
+        conversation_ids: list[str] | None = None,
+        thread_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        if not conversation_ids and not thread_ids:
+            raise ValueError(
+                "At least one of conversation_ids or thread_ids is required."
+            )
+        arguments: dict[str, Any] = {}
+        if conversation_ids is not None:
+            arguments["conversationIds"] = conversation_ids
+        if thread_ids is not None:
+            arguments["threadIds"] = thread_ids
+        try:
+            return await call_chatmcp_tool(access_token, "mark_as_unread", arguments)
+        except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc

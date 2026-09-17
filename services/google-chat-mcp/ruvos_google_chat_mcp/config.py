@@ -15,6 +15,18 @@ CHAT_MIN_SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/chat.messages.create",
 )
 
+# People + DM create + read-state scopes (additive to chat-min).
+DIRECTORY_READONLY_SCOPE = "https://www.googleapis.com/auth/directory.readonly"
+CHAT_SPACES_CREATE_SCOPE = "https://www.googleapis.com/auth/chat.spaces.create"
+CHAT_USERS_READSTATE_SCOPE = "https://www.googleapis.com/auth/chat.users.readstate"
+
+# Full OAuth scope set for Connect (Arch AuthZ 2026-09-17).
+OAUTH_SCOPES: tuple[str, ...] = CHAT_MIN_SCOPES + (
+    DIRECTORY_READONLY_SCOPE,
+    CHAT_SPACES_CREATE_SCOPE,
+    CHAT_USERS_READSTATE_SCOPE,
+)
+
 # Cursor MCP OAuth redirect URIs — exact-match allowlist only.
 CURSOR_REDIRECT_URIS: tuple[str, ...] = (
     "http://localhost:8787/callback",
@@ -22,6 +34,8 @@ CURSOR_REDIRECT_URIS: tuple[str, ...] = (
 )
 
 CHATMCP_URL = "https://chatmcp.googleapis.com/mcp/v1"
+PEOPLE_API_URL = "https://people.googleapis.com/v1"
+CHAT_API_URL = "https://chat.googleapis.com/v1"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 
