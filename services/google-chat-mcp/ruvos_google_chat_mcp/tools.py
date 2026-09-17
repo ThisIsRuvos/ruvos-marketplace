@@ -9,7 +9,13 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 
 from ruvos_google_chat_mcp.chat_client import ChatMcpError, call_chatmcp_tool
-from ruvos_google_chat_mcp.chat_rest_client import ChatRestError, setup_direct_message
+from ruvos_google_chat_mcp.chat_rest_client import (
+    ChatRestError,
+    list_memberships as list_memberships_rest,
+    mark_as_read as mark_as_read_rest,
+    mark_as_unread as mark_as_unread_rest,
+    setup_direct_message,
+)
 from ruvos_google_chat_mcp.people_client import PeopleApiError, search_directory_people
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -341,16 +347,15 @@ def register_tools(mcp: FastMCP) -> None:
         membership_filter: str | None = None,
     ) -> dict[str, Any]:
         access_token, _user = _require_user_token()
-        arguments: dict[str, Any] = {"conversationId": conversation_id}
-        if page_size is not None:
-            arguments["pageSize"] = page_size
-        if page_token is not None:
-            arguments["pageToken"] = page_token
-        if membership_filter is not None:
-            arguments["membershipFilter"] = membership_filter
         try:
-            return await call_chatmcp_tool(access_token, "list_memberships", arguments)
-        except ChatMcpError as exc:
+            return await list_memberships_rest(
+                access_token,
+                conversation_id,
+                page_size=page_size,
+                page_token=page_token,
+                membership_filter=membership_filter,
+            )
+        except ChatRestError as exc:
             raise PermissionError(str(exc)) from exc
 
     @mcp.tool(
@@ -370,14 +375,13 @@ def register_tools(mcp: FastMCP) -> None:
             raise ValueError(
                 "At least one of conversation_ids or thread_ids is required."
             )
-        arguments: dict[str, Any] = {}
-        if conversation_ids is not None:
-            arguments["conversationIds"] = conversation_ids
-        if thread_ids is not None:
-            arguments["threadIds"] = thread_ids
         try:
-            return await call_chatmcp_tool(access_token, "mark_as_read", arguments)
-        except ChatMcpError as exc:
+            return await mark_as_read_rest(
+                access_token,
+                conversation_ids=conversation_ids,
+                thread_ids=thread_ids,
+            )
+        except ChatRestError as exc:
             raise PermissionError(str(exc)) from exc
 
     @mcp.tool(
@@ -397,12 +401,11 @@ def register_tools(mcp: FastMCP) -> None:
             raise ValueError(
                 "At least one of conversation_ids or thread_ids is required."
             )
-        arguments: dict[str, Any] = {}
-        if conversation_ids is not None:
-            arguments["conversationIds"] = conversation_ids
-        if thread_ids is not None:
-            arguments["threadIds"] = thread_ids
         try:
-            return await call_chatmcp_tool(access_token, "mark_as_unread", arguments)
-        except ChatMcpError as exc:
+            return await mark_as_unread_rest(
+                access_token,
+                conversation_ids=conversation_ids,
+                thread_ids=thread_ids,
+            )
+        except ChatRestError as exc:
             raise PermissionError(str(exc)) from exc

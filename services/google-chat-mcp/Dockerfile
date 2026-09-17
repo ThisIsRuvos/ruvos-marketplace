@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml ./
+COPY README.md pyproject.toml ./
 COPY ruvos_google_chat_mcp ./ruvos_google_chat_mcp
 
 RUN pip install --upgrade pip && pip install .
