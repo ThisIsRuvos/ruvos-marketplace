@@ -10,6 +10,8 @@ import httpx
 from ruvos_google_chat_mcp.config import (
     CHAT_API_URL,
     CHAT_MEMBERSHIPS_READONLY_SCOPE,
+    CHAT_MESSAGES_CREATE_SCOPE,
+    CHAT_MESSAGES_SCOPE,
     CHAT_SPACES_CREATE_SCOPE,
     CHAT_USERS_READSTATE_SCOPE,
 )
@@ -23,6 +25,227 @@ class ChatRestError(Exception):
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+async def get_authenticated_user(
+    access_token: str,
+    *,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Return the Chat user resource for the authenticated caller (users/me)."""
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.get(
+            f"{CHAT_API_URL}/users/me",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+
+    if response.status_code == 401:
+        raise ChatRestError(
+            "Google Chat authentication failed or token expired. Reconnect in Cursor.",
+            status_code=401,
+        )
+
+    if response.status_code >= 400:
+        detail = _extract_error_message(response)
+        raise ChatRestError(
+            f"Could not resolve authenticated Chat user: {detail}",
+            status_code=response.status_code,
+        )
+
+    user = response.json()
+    if not user.get("name"):
+        raise ChatRestError("Chat API returned a user without a resource name.")
+    return user
+
+
+async def get_message(
+    access_token: str,
+    message_name: str,
+    *,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Fetch a message by resource name (spaces/.../messages/...)."""
+    resource_name = _normalize_message_name(message_name)
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.get(
+            f"{CHAT_API_URL}/{resource_name}",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+
+    if response.status_code == 401:
+        raise ChatRestError(
+            "Google Chat authentication failed or token expired. Reconnect in Cursor.",
+            status_code=401,
+        )
+
+    if response.status_code == 404:
+        raise ChatRestError(
+            f"Message not found: {resource_name}",
+            status_code=404,
+        )
+
+    if response.status_code >= 400:
+        detail = _extract_error_message(response)
+        raise ChatRestError(
+            f"Could not fetch message {resource_name}: {detail}",
+            status_code=response.status_code,
+        )
+
+    return response.json()
+
+
+async def send_message(
+    access_token: str,
+    conversation_id: str,
+    message_text: str,
+    *,
+    thread_id: str | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Send a user-authored message via Chat REST (appears as the human, not the app)."""
+    space_name = _normalize_space_id(conversation_id)
+    text = message_text.strip()
+    if not text:
+        raise ChatRestError("message_text must not be empty.")
+
+    payload: dict[str, Any] = {"text": message_text}
+    if thread_id is not None:
+        thread_value = thread_id.strip()
+        if thread_value:
+            payload["thread"] = {"name": _normalize_thread_name(thread_value)}
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.post(
+            f"{CHAT_API_URL}/{space_name}/messages",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+
+    if response.status_code == 401:
+        raise ChatRestError(
+            "Google Chat authentication failed or token expired. Reconnect in Cursor.",
+            status_code=401,
+        )
+
+    if response.status_code == 403:
+        raise ChatRestError(
+            f"Sending messages requires OAuth scopes {CHAT_MESSAGES_CREATE_SCOPE} "
+            f"and/or {CHAT_MESSAGES_SCOPE}. "
+            "Disconnect and reconnect Google Chat in Cursor to re-consent.",
+            status_code=403,
+        )
+
+    if response.status_code >= 400:
+        detail = _extract_error_message(response)
+        raise ChatRestError(
+            f"Could not send message to {space_name}: {detail}",
+            status_code=response.status_code,
+        )
+
+    message = response.json()
+    return {
+        "message": message,
+        "messageName": message.get("name"),
+        "conversationId": space_name,
+    }
+
+
+async def edit_message(
+    access_token: str,
+    message_name: str,
+    message_text: str,
+    *,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Edit a user-authored message (text only). Fail closed on app/other-user messages."""
+    resource_name = _normalize_message_name(message_name)
+    text = message_text.strip()
+    if not text:
+        raise ChatRestError("message_text must not be empty.")
+
+    user = await get_authenticated_user(access_token, timeout=timeout)
+    existing = await get_message(access_token, resource_name, timeout=timeout)
+    _assert_user_owns_message(existing, user)
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.patch(
+            f"{CHAT_API_URL}/{resource_name}",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            params={"updateMask": "text"},
+            json={"text": message_text},
+        )
+
+    if response.status_code == 401:
+        raise ChatRestError(
+            "Google Chat authentication failed or token expired. Reconnect in Cursor.",
+            status_code=401,
+        )
+
+    if response.status_code == 403:
+        raise ChatRestError(
+            f"Editing messages requires OAuth scope {CHAT_MESSAGES_SCOPE}. "
+            "Disconnect and reconnect Google Chat in Cursor to re-consent.",
+            status_code=403,
+        )
+
+    if response.status_code >= 400:
+        detail = _extract_error_message(response)
+        raise ChatRestError(
+            f"Could not edit message {resource_name}: {detail}",
+            status_code=response.status_code,
+        )
+
+    message = response.json()
+    return {"message": message, "messageName": message.get("name")}
+
+
+async def delete_message(
+    access_token: str,
+    message_name: str,
+    *,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Delete a user-authored message. Fail closed on app/other-user messages."""
+    resource_name = _normalize_message_name(message_name)
+
+    user = await get_authenticated_user(access_token, timeout=timeout)
+    existing = await get_message(access_token, resource_name, timeout=timeout)
+    _assert_user_owns_message(existing, user)
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        response = await client.delete(
+            f"{CHAT_API_URL}/{resource_name}",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+
+    if response.status_code == 401:
+        raise ChatRestError(
+            "Google Chat authentication failed or token expired. Reconnect in Cursor.",
+            status_code=401,
+        )
+
+    if response.status_code == 403:
+        raise ChatRestError(
+            f"Deleting messages requires OAuth scope {CHAT_MESSAGES_SCOPE}. "
+            "Disconnect and reconnect Google Chat in Cursor to re-consent.",
+            status_code=403,
+        )
+
+    if response.status_code >= 400:
+        detail = _extract_error_message(response)
+        raise ChatRestError(
+            f"Could not delete message {resource_name}: {detail}",
+            status_code=response.status_code,
+        )
+
+    return {"messageName": resource_name, "deleted": True}
 
 
 async def setup_direct_message(
@@ -257,6 +480,57 @@ async def _update_read_state(
         "failedConversationReadStates": failed_conversations,
         "failedThreadReadStates": failed_threads,
     }
+
+
+def _normalize_message_name(message_name: str) -> str:
+    value = message_name.strip()
+    if not value.startswith("spaces/") or "/messages/" not in value:
+        raise ChatRestError(
+            "messageName must be a message resource name (spaces/.../messages/...), "
+            f"got: {value!r}"
+        )
+    return value
+
+
+def _normalize_thread_name(thread_id: str) -> str:
+    value = thread_id.strip()
+    if value.startswith("spaces/") and "/threads/" in value:
+        return value
+    raise ChatRestError(
+        "thread_id must be spaces/{space}/threads/{thread}, "
+        f"got: {value!r}"
+    )
+
+
+def _assert_user_owns_message(
+    message: dict[str, Any],
+    authenticated_user: dict[str, Any],
+) -> None:
+    """Fail closed unless the message sender is the authenticated human user."""
+    sender = message.get("sender")
+    if not isinstance(sender, dict):
+        raise ChatRestError(
+            "Cannot edit/delete: message has no sender (fail closed)."
+        )
+
+    sender_type = sender.get("type")
+    if sender_type != "HUMAN":
+        raise ChatRestError(
+            "Cannot edit/delete: message was not authored by you "
+            "(app/bot messages are not supported in this wave)."
+        )
+
+    sender_name = sender.get("name")
+    user_name = authenticated_user.get("name")
+    if not sender_name or not user_name:
+        raise ChatRestError(
+            "Cannot edit/delete: could not verify message ownership (fail closed)."
+        )
+
+    if sender_name != user_name:
+        raise ChatRestError(
+            "Cannot edit/delete: message was not authored by the authenticated user."
+        )
 
 
 def _normalize_space_id(conversation_id: str) -> str:

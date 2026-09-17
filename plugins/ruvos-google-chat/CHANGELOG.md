@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+- **Dual send:** `send_message` now posts via Chat REST as the authenticated human (default for tell/DM/reply).
+- **App Send:** new `app_send_message` retains the Chat MCP proxy path (App · for You badge) for system/notifications.
+- **Edit/delete:** `edit_message` and `delete_message` via Chat REST on user-authored messages only (fail closed on app/other-user).
+- OAuth scope added: `https://www.googleapis.com/auth/chat.messages` (re-consent required).
+
+## 0.4.2
+
+- Ruvos-branded OAuth consent page (CSP-safe logo, auth styling).
+
 ## 0.3.0
 
 - Point remote HTTP MCP at Ruvos middle-layer (`https://google-chat-mcp.ruvos.com/mcp`) instead of `chatmcp.googleapis.com`.

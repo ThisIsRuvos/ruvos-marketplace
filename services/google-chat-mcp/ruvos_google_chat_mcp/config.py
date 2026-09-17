@@ -22,12 +22,15 @@ CHAT_MEMBERSHIPS_READONLY_SCOPE = (
 )
 CHAT_SPACES_CREATE_SCOPE = "https://www.googleapis.com/auth/chat.spaces.create"
 CHAT_USERS_READSTATE_SCOPE = "https://www.googleapis.com/auth/chat.users.readstate"
+CHAT_MESSAGES_SCOPE = "https://www.googleapis.com/auth/chat.messages"
+CHAT_MESSAGES_CREATE_SCOPE = "https://www.googleapis.com/auth/chat.messages.create"
 
-# Full OAuth scope set for Connect (Arch AuthZ 2026-09-17).
+# Full OAuth scope set for Connect (Arch AuthZ 2026-09-17 + dual-send 2026-09-17).
 OAUTH_SCOPES: tuple[str, ...] = CHAT_MIN_SCOPES + (
     DIRECTORY_READONLY_SCOPE,
     CHAT_SPACES_CREATE_SCOPE,
     CHAT_USERS_READSTATE_SCOPE,
+    CHAT_MESSAGES_SCOPE,
 )
 
 # Cursor MCP OAuth redirect URIs — exact-match allowlist only.
