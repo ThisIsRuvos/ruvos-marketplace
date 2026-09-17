@@ -75,7 +75,7 @@ Interactive Chat app features (slash commands, cards, webhooks) are **not** expo
 | `mark_as_read` / `mark_as_unread` | Update read state via Chat REST; `chat.users.readstate` |
 | `send_message` | User-authored send via Chat REST; `chat.messages.create` + `chat.messages` |
 | `app_send_message` | App Send via Chat MCP proxy (unchanged chatmcp path) |
-| `edit_message` / `delete_message` | User-authored only; GET message + verify sender via OAuth userinfo email; `chat.messages` |
+| `edit_message` / `delete_message` | User-authored only; GET message + verify sender via OAuth userinfo (`sub` ↔ numeric `users/{id}`, email aliases); `chat.messages` |
 
 ## OAuth scopes
 
