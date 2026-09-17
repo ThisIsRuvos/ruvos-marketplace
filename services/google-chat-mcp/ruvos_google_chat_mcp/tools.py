@@ -11,9 +11,12 @@ from fastmcp.server.dependencies import get_access_token
 from ruvos_google_chat_mcp.chat_client import ChatMcpError, call_chatmcp_tool
 from ruvos_google_chat_mcp.chat_rest_client import (
     ChatRestError,
+    delete_message as delete_message_rest,
+    edit_message as edit_message_rest,
     list_memberships as list_memberships_rest,
     mark_as_read as mark_as_read_rest,
     mark_as_unread as mark_as_unread_rest,
+    send_message as send_message_rest,
     setup_direct_message,
 )
 from ruvos_google_chat_mcp.people_client import PeopleApiError, search_directory_people
@@ -311,12 +314,43 @@ def register_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="send_message",
         description=(
-            "Send a Google Chat message to a conversation. Supports Markdown formatting. "
-            "Use search_conversations for spaces, or open_direct_message / "
-            "find_direct_message for DMs."
+            "DEFAULT path for conversational Google Chat: send a message as the "
+            "authenticated human (not the Chat app). Use for tell/DM/reply requests — "
+            "e.g. 'send X a message', 'tell Y …', 'DM Z'. Message appears as you in "
+            "Chat (no App badge / not 'for You'). Supports plain text; use "
+            "search_conversations for spaces or open_direct_message / "
+            "find_direct_message for DMs. Do NOT use for system notifications — use "
+            "app_send_message instead."
         ),
     )
     async def send_message(
+        conversation_id: str,
+        message_text: str,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        try:
+            return await send_message_rest(
+                access_token,
+                conversation_id,
+                message_text,
+                thread_id=thread_id,
+            )
+        except ChatRestError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="app_send_message",
+        description=(
+            "App Send: post as the Chat MCP app (shows App · for You badge). Use ONLY "
+            "for system notifications, digests, or bot-style alerts — or when the user "
+            "explicitly asks for App Send. Never use for conversational tell/DM/reply "
+            "(use send_message instead). Supports Markdown formatting via the Chat MCP "
+            "proxy. App Send messages cannot be edited or deleted via edit_message / "
+            "delete_message in this wave."
+        ),
+    )
+    async def app_send_message(
         conversation_id: str,
         message_text: str,
         thread_id: str | None = None,
@@ -331,6 +365,48 @@ def register_tools(mcp: FastMCP) -> None:
         try:
             return await call_chatmcp_tool(access_token, "send_message", arguments)
         except ChatMcpError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="edit_message",
+        description=(
+            "Edit the text of a Google Chat message authored by the authenticated user "
+            "(user REST send only). Requires messageName from a prior send_message "
+            "response (spaces/.../messages/...). Fail closed on app-authored or "
+            "other-user messages. Text-only update (no cards). Do not use for App Send "
+            "messages."
+        ),
+    )
+    async def edit_message(
+        message_name: str,
+        message_text: str,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        try:
+            return await edit_message_rest(
+                access_token,
+                message_name,
+                message_text,
+            )
+        except ChatRestError as exc:
+            raise PermissionError(str(exc)) from exc
+
+    @mcp.tool(
+        name="delete_message",
+        description=(
+            "Delete a Google Chat message authored by the authenticated user "
+            "(user REST send only). Requires messageName from a prior send_message "
+            "response (spaces/.../messages/...). Fail closed on app-authored or "
+            "other-user messages. Do not use for App Send messages."
+        ),
+    )
+    async def delete_message(
+        message_name: str,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        try:
+            return await delete_message_rest(access_token, message_name)
+        except ChatRestError as exc:
             raise PermissionError(str(exc)) from exc
 
     @mcp.tool(

@@ -15,14 +15,22 @@ The Cursor plugin **does not** point at `chatmcp.googleapis.com` or People MCP d
 
 ## Tools
 
-### Chat-min (unchanged behavior)
+### Chat-min (search/read via Chat MCP proxy)
 
 | Tool | Description |
 |------|-------------|
 | `search_conversations` | Find spaces/group chats by display name (`space_name_query`) |
 | `list_messages` | Read messages from a known conversation |
 | `search_messages` | Search message content across spaces |
-| `send_message` | Send a message to a conversation |
+
+### Messaging (dual send + edit/delete, 2026-09-17)
+
+| Tool | Path | Description |
+|------|------|-------------|
+| `send_message` | Chat REST | **Default** — send as the authenticated human (tell/DM/reply) |
+| `app_send_message` | Chat MCP proxy | App Send — system notifications only (App · for You badge) |
+| `edit_message` | Chat REST | Edit text of user-authored messages only (fail closed otherwise) |
+| `delete_message` | Chat REST | Delete user-authored messages only (fail closed otherwise) |
 
 ### People + DM + read-state (2026-09-17)
 
@@ -39,6 +47,9 @@ The Cursor plugin **does not** point at `chatmcp.googleapis.com` or People MCP d
 
 - **Spaces** → `search_conversations(space_name_query=…)`
 - **People / DMs** → `search_people` → `find_direct_message` or `open_direct_message` → `send_message`
+- **Conversational tell/DM/reply** → `send_message` (appears as the human)
+- **System/notification or explicit App Send** → `app_send_message` (App badge)
+- **Edit/delete** → `edit_message` / `delete_message` only after `send_message` (user-authored `messageName`)
 - **Never** pass bare names into `search_conversations.participants` (emails only)
 
 Interactive Chat app features (slash commands, cards, webhooks) are **not** exposed.
@@ -62,6 +73,9 @@ Interactive Chat app features (slash commands, cards, webhooks) are **not** expo
 | `open_direct_message` | Find-first; create via REST `spaces.setup` with `chat.spaces.create` (not broad `chat.spaces`); exactly one other human |
 | `list_memberships` | List members via Chat REST; `chat.memberships.readonly` |
 | `mark_as_read` / `mark_as_unread` | Update read state via Chat REST; `chat.users.readstate` |
+| `send_message` | User-authored send via Chat REST; `chat.messages.create` + `chat.messages` |
+| `app_send_message` | App Send via Chat MCP proxy (unchanged chatmcp path) |
+| `edit_message` / `delete_message` | User-authored only; GET message + verify sender via `users/me`; `chat.messages` |
 
 ## OAuth scopes
 
@@ -72,12 +86,13 @@ https://www.googleapis.com/auth/chat.spaces.readonly
 https://www.googleapis.com/auth/chat.memberships.readonly
 https://www.googleapis.com/auth/chat.messages.readonly
 https://www.googleapis.com/auth/chat.messages.create
+https://www.googleapis.com/auth/chat.messages
 https://www.googleapis.com/auth/directory.readonly
 https://www.googleapis.com/auth/chat.spaces.create
 https://www.googleapis.com/auth/chat.users.readstate
 ```
 
-**Re-consent required** after deploy when scopes expand — disconnect and reconnect Google Chat in Cursor.
+**Re-consent required** after deploy when scopes expand (including `chat.messages` for edit/delete) — disconnect and reconnect Google Chat in Cursor.
 
 ## Local development
 
@@ -118,7 +133,7 @@ gcloud services enable \
 ### 3. OAuth consent screen + client
 
 1. [OAuth consent screen](https://console.cloud.google.com/apis/credentials/consent) — Internal (Ruvos Workspace) or External with test users.
-2. Add all scopes listed above (chat-min + directory + spaces.create + readstate).
+2. Add all scopes listed above (chat-min + `chat.messages` + directory + spaces.create + readstate).
 3. Create **Web application** OAuth client:
    - **Authorized redirect URI:** `{BASE_URL}/auth/callback`
      - Example: `https://google-chat-mcp.ruvos.com/auth/callback`
@@ -189,7 +204,10 @@ After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}
 3. `open_direct_message` — opens/creates DM when none exists
 4. `list_memberships` — on a known space
 5. `mark_as_read` / `mark_as_unread` — once each
-6. Existing `search_conversations` / `list_messages` / `send_message` still green
+6. `send_message` — appears as the human in Chat UI (not App · for You)
+7. `app_send_message` — still shows App · for You badge
+8. `edit_message` / `delete_message` — on a user `send_message` result; reject app-authored
+9. Existing `search_conversations` / `list_messages` still green
 
 ## `open_direct_message` failure modes
 

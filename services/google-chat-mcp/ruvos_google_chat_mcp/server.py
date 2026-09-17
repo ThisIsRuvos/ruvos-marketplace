@@ -28,6 +28,9 @@ def create_app(settings: Settings | None = None) -> FastMCP:
             "authenticated user. For spaces use search_conversations(space_name_query=…); "
             "for people use search_people then find_direct_message or open_direct_message. "
             "Never pass bare names into search_conversations.participants (emails only). "
+            "Routing: conversational tell/DM/reply → send_message (appears as the human); "
+            "system/notification or explicit App Send → app_send_message (App badge); "
+            "edit_message/delete_message only on user-authored messages from send_message. "
             "All operations are user-scoped."
         ),
         auth=auth,
