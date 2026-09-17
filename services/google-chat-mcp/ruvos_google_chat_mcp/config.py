@@ -17,6 +17,9 @@ CHAT_MIN_SCOPES: tuple[str, ...] = (
 
 # People + DM create + read-state scopes (additive to chat-min).
 DIRECTORY_READONLY_SCOPE = "https://www.googleapis.com/auth/directory.readonly"
+CHAT_MEMBERSHIPS_READONLY_SCOPE = (
+    "https://www.googleapis.com/auth/chat.memberships.readonly"
+)
 CHAT_SPACES_CREATE_SCOPE = "https://www.googleapis.com/auth/chat.spaces.create"
 CHAT_USERS_READSTATE_SCOPE = "https://www.googleapis.com/auth/chat.users.readstate"
 

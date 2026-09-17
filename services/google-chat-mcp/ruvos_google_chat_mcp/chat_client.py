@@ -13,16 +13,13 @@ import httpx
 
 from ruvos_google_chat_mcp.config import CHATMCP_URL
 
-# Chat MCP proxy tools — chat-min four plus memberships and read-state.
+# Chat MCP proxy tools — chat-min four only; memberships/read-state use Chat REST.
 ALLOWED_TOOLS: frozenset[str] = frozenset(
     {
         "search_conversations",
         "list_messages",
         "search_messages",
         "send_message",
-        "list_memberships",
-        "mark_as_read",
-        "mark_as_unread",
     }
 )
 

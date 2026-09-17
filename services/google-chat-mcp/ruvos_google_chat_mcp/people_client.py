@@ -29,14 +29,14 @@ async def search_directory_people(
 
     Uses directory.readonly only (Arch lock: no contacts.readonly fallback).
     """
-    params: dict[str, Any] = {
-        "query": query,
-        "readMask": "names,emailAddresses",
-        "sources": "DOMAIN_PROFILE",
-        "pageSize": min(max(page_size, 1), 500),
-    }
+    params: list[tuple[str, str | int]] = [
+        ("query", query),
+        ("readMask", "names,emailAddresses"),
+        ("sources", "DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE"),
+        ("pageSize", min(max(page_size, 1), 500)),
+    ]
     if page_token:
-        params["pageToken"] = page_token
+        params.append(("pageToken", page_token))
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.get(

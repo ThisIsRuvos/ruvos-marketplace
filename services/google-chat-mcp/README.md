@@ -8,7 +8,7 @@ Cursor ──DCR/OAuth──► ruvos-google-chat-mcp (FastMCP OAuthProxy)
                            ├──► Google OAuth (GOOGLE_CLIENT_ID/SECRET)
                            ├──► chatmcp.googleapis.com (user Bearer, per request)
                            ├──► people.googleapis.com (directory search)
-                           └──► chat.googleapis.com (DM create via spaces.setup)
+                           ├──► chat.googleapis.com (DM create, memberships, read-state)
 ```
 
 The Cursor plugin **does not** point at `chatmcp.googleapis.com` or People MCP directly. Users never paste Google client secrets into Cursor.
@@ -60,8 +60,8 @@ Interactive Chat app features (slash commands, cards, webhooks) are **not** expo
 | `search_people` | `directory.readonly` only — no `contacts.readonly` fallback |
 | `find_direct_message` | Resolve to one email; ambiguous → candidates, never guess; no create |
 | `open_direct_message` | Find-first; create via REST `spaces.setup` with `chat.spaces.create` (not broad `chat.spaces`); exactly one other human |
-| `list_memberships` | Requires known `conversationId`; `chat.memberships.readonly` |
-| `mark_as_read` / `mark_as_unread` | `chat.users.readstate`; user-scoped only |
+| `list_memberships` | List members via Chat REST; `chat.memberships.readonly` |
+| `mark_as_read` / `mark_as_unread` | Update read state via Chat REST; `chat.users.readstate` |
 
 ## OAuth scopes
 
