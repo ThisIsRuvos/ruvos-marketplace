@@ -14,6 +14,7 @@ from ruvos_google_chat_mcp.config import (
     CHAT_MESSAGES_SCOPE,
     CHAT_SPACES_CREATE_SCOPE,
     CHAT_USERS_READSTATE_SCOPE,
+    USERINFO_URL,
 )
 
 _READ_TIMESTAMP = "1970-01-01T00:00:00Z"
@@ -32,10 +33,16 @@ async def get_authenticated_user(
     *,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
-    """Return the Chat user resource for the authenticated caller (users/me)."""
+    """Return the authenticated human identity from OAuth userinfo claims.
+
+    Chat REST has no standalone ``GET /users/me`` resource. Identity for
+    edit/delete ownership checks comes from OpenID userinfo (``userinfo.email``
+    scope) and is normalized to ``users/{email}`` for comparison with message
+    senders.
+    """
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.get(
-            f"{CHAT_API_URL}/users/me",
+            USERINFO_URL,
             headers={"Authorization": f"Bearer {access_token}"},
         )
 
@@ -52,10 +59,19 @@ async def get_authenticated_user(
             status_code=response.status_code,
         )
 
-    user = response.json()
-    if not user.get("name"):
-        raise ChatRestError("Chat API returned a user without a resource name.")
-    return user
+    claims = response.json()
+    email = claims.get("email")
+    if not isinstance(email, str) or not email.strip():
+        raise ChatRestError(
+            "OAuth userinfo did not return an email address (fail closed)."
+        )
+
+    normalized_email = email.strip().lower()
+    return {
+        "name": f"users/{normalized_email}",
+        "email": normalized_email,
+        "sub": claims.get("sub"),
+    }
 
 
 async def get_message(
@@ -520,17 +536,36 @@ def _assert_user_owns_message(
             "(app/bot messages are not supported in this wave)."
         )
 
-    sender_name = sender.get("name")
-    user_name = authenticated_user.get("name")
-    if not sender_name or not user_name:
-        raise ChatRestError(
-            "Cannot edit/delete: could not verify message ownership (fail closed)."
-        )
-
-    if sender_name != user_name:
+    if not _sender_matches_authenticated_user(sender, authenticated_user):
         raise ChatRestError(
             "Cannot edit/delete: message was not authored by the authenticated user."
         )
+
+
+def _sender_matches_authenticated_user(
+    sender: dict[str, Any],
+    authenticated_user: dict[str, Any],
+) -> bool:
+    """Return True when the message sender is the authenticated human user."""
+    user_email = authenticated_user.get("email")
+    user_name = authenticated_user.get("name")
+
+    sender_name = sender.get("name")
+    if isinstance(sender_name, str) and isinstance(user_name, str):
+        if sender_name == user_name:
+            return True
+        if user_email and sender_name.lower() == f"users/{user_email}".lower():
+            return True
+
+    sender_email = sender.get("email")
+    if (
+        isinstance(sender_email, str)
+        and isinstance(user_email, str)
+        and sender_email.strip().lower() == user_email
+    ):
+        return True
+
+    return False
 
 
 def _normalize_space_id(conversation_id: str) -> str:

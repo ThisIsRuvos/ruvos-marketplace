@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- **Fix:** `edit_message` / `delete_message` no longer call non-existent Chat `GET /users/me` (404). Ownership checks resolve identity via OAuth userinfo (`userinfo.email`) and compare message `sender` by email or `users/{email}` alias.
+- App-authored and other-user messages still fail closed with explicit errors (not user-resolve 404).
+
 ## 0.5.0
 
 - **Dual send:** `send_message` now posts via Chat REST as the authenticated human (default for tell/DM/reply).
