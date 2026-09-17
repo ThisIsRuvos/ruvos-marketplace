@@ -1,0 +1,92 @@
+"""OAuth Authorization Server for Cursor via FastMCP GoogleProvider (OAuthProxy)."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+
+from cryptography.fernet import Fernet
+from fastmcp.server.auth.providers.google import GoogleProvider
+from key_value.aio.stores.memory import MemoryStore
+from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+
+from ruvos_google_chat_mcp.config import (
+    CHAT_MIN_SCOPES,
+    CURSOR_REDIRECT_URIS,
+    Settings,
+)
+
+# Never log bearer tokens, refresh tokens, or secrets.
+_SENSITIVE_PATTERNS = re.compile(
+    r"(access_token|refresh_token|client_secret|authorization|bearer|"
+    r"STORAGE_ENCRYPTION_KEY|JWT_SIGNING_KEY|GOCSPX-)[^\s]*",
+    re.IGNORECASE,
+)
+
+
+class _RedactSensitiveFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = _SENSITIVE_PATTERNS.sub("[REDACTED]", record.msg)
+        if record.args:
+            record.args = tuple(
+                _SENSITIVE_PATTERNS.sub("[REDACTED]", str(arg))
+                if isinstance(arg, str)
+                else arg
+                for arg in record.args
+            )
+        return True
+
+
+def install_log_redaction() -> None:
+    """Strip token-like substrings from all log records."""
+    root = logging.getLogger()
+    if not any(isinstance(f, _RedactSensitiveFilter) for f in root.filters):
+        root.addFilter(_RedactSensitiveFilter())
+
+
+def build_auth_provider(settings: Settings) -> GoogleProvider:
+    """Build a fail-closed OAuth AS: Cursor DCR → our AS → Google OAuth.
+
+    Security locks:
+    - User-scoped upstream tokens (no shared broker token)
+    - Exact-match Cursor redirect allowlist
+    - Encrypted per-user token storage at rest
+    - Upstream revocation on disconnect (configured in server.py)
+    - Consent screen on every authorization (confused-deputy defense)
+    """
+    use_memory = os.environ.get("USE_MEMORY_STORAGE", "").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    redis_url = os.environ.get("REDIS_URL")
+
+    if redis_url:
+        from key_value.aio.stores.redis import RedisStore
+
+        client_storage = FernetEncryptionWrapper(
+            key_value=RedisStore(url=redis_url),
+            fernet=Fernet(settings.storage_encryption_key.encode()),
+        )
+    elif use_memory:
+        client_storage = FernetEncryptionWrapper(
+            key_value=MemoryStore(),
+            fernet=Fernet(settings.storage_encryption_key.encode()),
+        )
+    else:
+        # None → FastMCP creates encrypted disk store keyed by jwt_signing_key.
+        client_storage = None
+
+    return GoogleProvider(
+        client_id=settings.google_client_id,
+        client_secret=settings.google_client_secret,
+        base_url=settings.base_url,
+        required_scopes=list(CHAT_MIN_SCOPES),
+        valid_scopes=list(CHAT_MIN_SCOPES),
+        allowed_client_redirect_uris=list(CURSOR_REDIRECT_URIS),
+        jwt_signing_key=settings.jwt_signing_key,
+        client_storage=client_storage,
+        require_authorization_consent=True,
+    )

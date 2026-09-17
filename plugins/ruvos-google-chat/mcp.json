@@ -2,7 +2,7 @@
   "mcpServers": {
     "ruvos-google-chat": {
       "type": "http",
-      "url": "https://chatmcp.googleapis.com/mcp/v1"
+      "url": "https://google-chat-mcp.ruvos.com/mcp"
     }
   }
 }

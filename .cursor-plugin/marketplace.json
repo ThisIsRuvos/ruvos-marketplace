@@ -14,7 +14,7 @@
     {
       "name": "ruvos-google-chat",
       "source": "ruvos-google-chat",
-      "description": "Search spaces, read and send Google Chat messages via chatmcp.googleapis.com",
+      "description": "Search spaces, read and send Google Chat messages via Ruvos OAuth middle-layer MCP",
       "logo": "assets/logo.svg"
     }
   ]
