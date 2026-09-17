@@ -17,7 +17,7 @@ from key_value.aio.stores.memory import MemoryStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
 _KEY_PREFIX = "app_sent:"
-_REGISTRY_VALUE = "1"
+_REGISTRY_VALUE: dict[str, bool] = {"registered": True}
 
 _store: FernetEncryptionWrapper | MemoryStore | None = None
 _test_registry: set[str] | None = None
@@ -112,4 +112,4 @@ async def is_app_sent_message(message_name: str) -> bool:
 
     store = await _get_store()
     value = await store.get(_storage_key(normalized))
-    return value is not None
+    return isinstance(value, dict) and value.get("registered") is True
