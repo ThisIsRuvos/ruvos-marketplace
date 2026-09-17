@@ -1,6 +1,6 @@
 [project]
 name = "ruvos-google-chat-mcp"
-version = "0.5.0"
+version = "0.5.1"
 description = "Ruvos middle-layer MCP server for Google Chat with Cursor OAuth proxy"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,3 +22,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["ruvos_google_chat_mcp"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

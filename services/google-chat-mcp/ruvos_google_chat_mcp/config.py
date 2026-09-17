@@ -42,6 +42,7 @@ CURSOR_REDIRECT_URIS: tuple[str, ...] = (
 CHATMCP_URL = "https://chatmcp.googleapis.com/mcp/v1"
 PEOPLE_API_URL = "https://people.googleapis.com/v1"
 CHAT_API_URL = "https://chat.googleapis.com/v1"
+USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
 
