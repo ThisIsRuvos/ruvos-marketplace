@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- **Fix:** `edit_message` / `delete_message` now fail closed on App Send messages **before** any Chat REST PATCH/DELETE. Chat REST `GET` can return `sender.type=HUMAN` with a matching `users/{id}` for App Send; we record `messageName`s from `app_send_message` in encrypted KV and consult that registry at mutate time. Field checks also reject non-`users/` and `bots/` senders.
+- App/bot and registered App Send attempts return the explicit app/bot error (not scope 403, not "not authored").
+
 ## 0.5.2
 
 - **Fix:** `edit_message` / `delete_message` ownership now matches message `sender.name` numeric `users/{id}` to OAuth userinfo `sub` (Google account id). Fixes false-negative when Chat returns numeric sender ids without `sender.email` (0.5.1 email-only fallback was insufficient).
