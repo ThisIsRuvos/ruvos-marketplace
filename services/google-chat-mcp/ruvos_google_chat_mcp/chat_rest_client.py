@@ -36,9 +36,10 @@ async def get_authenticated_user(
     """Return the authenticated human identity from OAuth userinfo claims.
 
     Chat REST has no standalone ``GET /users/me`` resource. Identity for
-    edit/delete ownership checks comes from OpenID userinfo (``userinfo.email``
-    scope) and is normalized to ``users/{email}`` for comparison with message
-    senders.
+    edit/delete ownership checks comes from OpenID userinfo (``openid`` +
+    ``userinfo.email`` scopes): ``sub`` is the numeric Google account id used
+    in message ``sender.name`` (``users/{id}``), and ``email`` is normalized
+    to ``users/{email}`` for alias comparison.
     """
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.get(
@@ -549,12 +550,15 @@ def _sender_matches_authenticated_user(
     """Return True when the message sender is the authenticated human user."""
     user_email = authenticated_user.get("email")
     user_name = authenticated_user.get("name")
+    user_sub = authenticated_user.get("sub")
 
     sender_name = sender.get("name")
-    if isinstance(sender_name, str) and isinstance(user_name, str):
-        if sender_name == user_name:
+    if isinstance(sender_name, str):
+        if isinstance(user_name, str) and sender_name == user_name:
             return True
         if user_email and sender_name.lower() == f"users/{user_email}".lower():
+            return True
+        if user_sub and sender_name == f"users/{user_sub}":
             return True
 
     sender_email = sender.get("email")

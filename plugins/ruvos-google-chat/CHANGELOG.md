@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- **Fix:** `edit_message` / `delete_message` ownership now matches message `sender.name` numeric `users/{id}` to OAuth userinfo `sub` (Google account id). Fixes false-negative when Chat returns numeric sender ids without `sender.email` (0.5.1 email-only fallback was insufficient).
+- App-authored and other-user messages still fail closed with explicit errors.
+
 ## 0.5.1
 
 - **Fix:** `edit_message` / `delete_message` no longer call non-existent Chat `GET /users/me` (404). Ownership checks resolve identity via OAuth userinfo (`userinfo.email`) and compare message `sender` by email or `users/{email}` alias.
