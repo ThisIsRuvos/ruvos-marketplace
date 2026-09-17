@@ -46,6 +46,15 @@ def install_log_redaction() -> None:
         root.addFilter(_RedactSensitiveFilter())
 
 
+def install_ruvos_consent_theme() -> None:
+    """Swap FastMCP default consent HTML for the Ruvos-branded template."""
+    import fastmcp.server.auth.oauth_proxy.consent as consent_module
+
+    from ruvos_google_chat_mcp.consent_theme import create_ruvos_consent_html
+
+    consent_module.create_consent_html = create_ruvos_consent_html
+
+
 def build_auth_provider(settings: Settings) -> GoogleProvider:
     """Build a fail-closed OAuth AS: Cursor DCR → our AS → Google OAuth.
 
@@ -56,6 +65,8 @@ def build_auth_provider(settings: Settings) -> GoogleProvider:
     - Upstream revocation on disconnect (configured in server.py)
     - Consent screen on every authorization (confused-deputy defense)
     """
+    install_ruvos_consent_theme()
+
     use_memory = os.environ.get("USE_MEMORY_STORAGE", "").lower() in {
         "1",
         "true",
