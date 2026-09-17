@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.4
+
+- **Fix:** App Send registry `put` now stores a `dict` (`{"registered": true}`) instead of bare string `"1"`, matching `key_value` `BaseStore.put` type hints. Restores `app_send_message` after v0.5.3 deploy regression.
+
 ## 0.5.3
 
 - **Fix:** `edit_message` / `delete_message` now fail closed on App Send messages **before** any Chat REST PATCH/DELETE. Chat REST `GET` can return `sender.type=HUMAN` with a matching `users/{id}` for App Send; we record `messageName`s from `app_send_message` in encrypted KV and consult that registry at mutate time. Field checks also reject non-`users/` and `bots/` senders.
