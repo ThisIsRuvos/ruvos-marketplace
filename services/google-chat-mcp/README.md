@@ -6,19 +6,40 @@ Ruvos-owned **remote HTTP MCP** that lets Cursor Team Marketplace authenticate v
 Cursor ──DCR/OAuth──► ruvos-google-chat-mcp (FastMCP OAuthProxy)
                            │
                            ├──► Google OAuth (GOOGLE_CLIENT_ID/SECRET)
-                           └──► chatmcp.googleapis.com (user Bearer, per request)
+                           ├──► chatmcp.googleapis.com (user Bearer, per request)
+                           ├──► people.googleapis.com (directory search)
+                           └──► chat.googleapis.com (DM create via spaces.setup)
 ```
 
-The Cursor plugin **does not** point at `chatmcp.googleapis.com` directly. Users never paste Google client secrets into Cursor.
+The Cursor plugin **does not** point at `chatmcp.googleapis.com` or People MCP directly. Users never paste Google client secrets into Cursor.
 
-## Tools (chat-min)
+## Tools
+
+### Chat-min (unchanged behavior)
 
 | Tool | Description |
 |------|-------------|
-| `search_conversations` | Find spaces/DMs by name or participants |
+| `search_conversations` | Find spaces/group chats by display name (`space_name_query`) |
 | `list_messages` | Read messages from a known conversation |
 | `search_messages` | Search message content across spaces |
 | `send_message` | Send a message to a conversation |
+
+### People + DM + read-state (2026-09-17)
+
+| Tool | Description |
+|------|-------------|
+| `search_people` | Search Workspace directory by name, nickname, or email |
+| `find_direct_message` | Find existing 1:1 DM (ambiguous query → candidates, never guesses) |
+| `open_direct_message` | Find or create 1:1 DM via `spaces.setup` (user-scoped, one other human) |
+| `list_memberships` | List members of a known space/conversation |
+| `mark_as_read` | Mark conversations/threads read for the authenticated user |
+| `mark_as_unread` | Mark conversations/threads unread for the authenticated user |
+
+### Agent routing (tool descriptions)
+
+- **Spaces** → `search_conversations(space_name_query=…)`
+- **People / DMs** → `search_people` → `find_direct_message` or `open_direct_message` → `send_message`
+- **Never** pass bare names into `search_conversations.participants` (emails only)
 
 Interactive Chat app features (slash commands, cards, webhooks) are **not** exposed.
 
@@ -35,7 +56,12 @@ Interactive Chat app features (slash commands, cards, webhooks) are **not** expo
 | No secrets in logs | Log redaction filter strips token-like substrings |
 | Revoke on disconnect | `upstream_revocation_endpoint` → `oauth2.googleapis.com/revoke` |
 | No shared broker token | OAuthProxy token factory; clients get FastMCP JWTs only |
-| Chat-min scopes | `chat.spaces.readonly`, `chat.memberships.readonly`, `chat.messages.readonly`, `chat.messages.create` |
+| One Connect only | Do not add a separate People MCP Connect in Cursor |
+| `search_people` | `directory.readonly` only — no `contacts.readonly` fallback |
+| `find_direct_message` | Resolve to one email; ambiguous → candidates, never guess; no create |
+| `open_direct_message` | Find-first; create via REST `spaces.setup` with `chat.spaces.create` (not broad `chat.spaces`); exactly one other human |
+| `list_memberships` | Requires known `conversationId`; `chat.memberships.readonly` |
+| `mark_as_read` / `mark_as_unread` | `chat.users.readstate`; user-scoped only |
 
 ## OAuth scopes
 
@@ -46,7 +72,12 @@ https://www.googleapis.com/auth/chat.spaces.readonly
 https://www.googleapis.com/auth/chat.memberships.readonly
 https://www.googleapis.com/auth/chat.messages.readonly
 https://www.googleapis.com/auth/chat.messages.create
+https://www.googleapis.com/auth/directory.readonly
+https://www.googleapis.com/auth/chat.spaces.create
+https://www.googleapis.com/auth/chat.users.readstate
 ```
+
+**Re-consent required** after deploy when scopes expand — disconnect and reconnect Google Chat in Cursor.
 
 ## Local development
 
@@ -70,6 +101,7 @@ OAuth metadata: `http://localhost:8080/.well-known/oauth-authorization-server`
 gcloud services enable \
   chat.googleapis.com \
   chatmcp.googleapis.com \
+  people.googleapis.com \
   run.googleapis.com \
   artifactregistry.googleapis.com \
   secretmanager.googleapis.com \
@@ -86,7 +118,7 @@ gcloud services enable \
 ### 3. OAuth consent screen + client
 
 1. [OAuth consent screen](https://console.cloud.google.com/apis/credentials/consent) — Internal (Ruvos Workspace) or External with test users.
-2. Add the chat-min scopes listed above.
+2. Add all scopes listed above (chat-min + directory + spaces.create + readstate).
 3. Create **Web application** OAuth client:
    - **Authorized redirect URI:** `{BASE_URL}/auth/callback`
      - Example: `https://google-chat-mcp.ruvos.com/auth/callback`
@@ -148,7 +180,26 @@ curl -s https://google-chat-mcp.ruvos.com/.well-known/oauth-authorization-server
 
 ### 9. Update Cursor Team Marketplace plugin
 
-After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}/mcp` and bump plugin version to `0.3.0`. Re-import marketplace in Cursor Dashboard.
+After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}/mcp` and bump plugin version. Re-import marketplace in Cursor Dashboard.
+
+## Prove checklist (post deploy + re-consent)
+
+1. `search_people` — query `"Ella"` and `edewet@ruvos.com`
+2. `find_direct_message` — returns `conversationId` or explicit no-existing-DM
+3. `open_direct_message` — opens/creates DM when none exists
+4. `list_memberships` — on a known space
+5. `mark_as_read` / `mark_as_unread` — once each
+6. Existing `search_conversations` / `list_messages` / `send_message` still green
+
+## `open_direct_message` failure modes
+
+| Condition | Behavior |
+|-----------|----------|
+| Ambiguous directory query | Returns `candidates`; does not create |
+| User blocked by recipient (or vice versa) | Explicit Chat REST error; no retry-as-other-user |
+| External / non-Workspace user | Explicit error from Chat API |
+| Missing `chat.spaces.create` scope | Fail-closed 403 with re-consent message |
+| DM already exists | Returns existing `conversationId` (`created: false`) |
 
 ## Environment variables
 

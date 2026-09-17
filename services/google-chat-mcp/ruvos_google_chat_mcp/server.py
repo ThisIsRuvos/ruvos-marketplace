@@ -23,8 +23,12 @@ def create_app(settings: Settings | None = None) -> FastMCP:
     mcp = FastMCP(
         name="Ruvos Google Chat",
         instructions=(
-            "Search Google Chat spaces, read messages, and send messages on behalf "
-            "of the authenticated user. All operations are user-scoped."
+            "Search Google Chat spaces, resolve people via Workspace directory, open "
+            "direct messages, read messages, and send messages on behalf of the "
+            "authenticated user. For spaces use search_conversations(space_name_query=…); "
+            "for people use search_people then find_direct_message or open_direct_message. "
+            "Never pass bare names into search_conversations.participants (emails only). "
+            "All operations are user-scoped."
         ),
         auth=auth,
     )

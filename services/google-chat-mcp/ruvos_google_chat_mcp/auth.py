@@ -12,8 +12,8 @@ from key_value.aio.stores.memory import MemoryStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
 from ruvos_google_chat_mcp.config import (
-    CHAT_MIN_SCOPES,
     CURSOR_REDIRECT_URIS,
+    OAUTH_SCOPES,
     Settings,
 )
 
@@ -83,8 +83,8 @@ def build_auth_provider(settings: Settings) -> GoogleProvider:
         client_id=settings.google_client_id,
         client_secret=settings.google_client_secret,
         base_url=settings.base_url,
-        required_scopes=list(CHAT_MIN_SCOPES),
-        valid_scopes=list(CHAT_MIN_SCOPES),
+        required_scopes=list(OAUTH_SCOPES),
+        valid_scopes=list(OAUTH_SCOPES),
         allowed_client_redirect_uris=list(CURSOR_REDIRECT_URIS),
         jwt_signing_key=settings.jwt_signing_key,
         client_storage=client_storage,
