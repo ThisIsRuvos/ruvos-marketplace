@@ -16,6 +16,8 @@ from cryptography.fernet import Fernet
 from key_value.aio.stores.memory import MemoryStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
+from ruvos_google_chat_mcp.redis_store import build_redis_store
+
 _KEY_PREFIX = "app_sent:"
 _REGISTRY_VALUE: dict[str, bool] = {"registered": True}
 
@@ -34,11 +36,9 @@ def _storage_key(message_name: str) -> str:
 def _build_store() -> FernetEncryptionWrapper | MemoryStore:
     redis_url = os.environ.get("REDIS_URL")
     if redis_url:
-        from key_value.aio.stores.redis import RedisStore
-
         encryption_key = os.environ.get("STORAGE_ENCRYPTION_KEY", "")
         store: FernetEncryptionWrapper | MemoryStore = FernetEncryptionWrapper(
-            key_value=RedisStore(url=redis_url),
+            key_value=build_redis_store(redis_url),
             fernet=Fernet(encryption_key.encode()),
         )
         return store

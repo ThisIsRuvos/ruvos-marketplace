@@ -155,7 +155,9 @@ Store in Secret Manager (do not commit).
 
 Cloud Run **requires** shared Redis so OAuth state survives deploys and container restarts. Without `REDIS_URL`, FastMCP stores DCR registrations, PKCE/state nonces, and encrypted tokens on ephemeral container disk; a new revision or restart clears that state and Cursor shows **needsAuth**.
 
-Use [Memorystore for Redis](https://cloud.google.com/memorystore/docs/redis) (or equivalent) reachable from the Cloud Run service (VPC connector / Direct VPC egress as appropriate for your project). Note the connection URL, e.g. `redis://10.0.0.1:6379/0`.
+Use [Memorystore for Redis](https://cloud.google.com/memorystore/docs/redis) (or equivalent) reachable from the Cloud Run service (VPC connector / Direct VPC egress as appropriate for your project). With **SERVER_AUTHENTICATION** enabled, use a `rediss://` URL, e.g. `rediss://:AUTH@10.0.0.1:6378/0`.
+
+**`REDIS_CA_CERT` is required** for `rediss://` URLs (Cloud Run / Memorystore). Set it to the Memorystore server CA PEM (from the instance details page or `gcloud redis instances describe`). Store it in Secret Manager and mount as an env var/secret on Cloud Run (e.g. secret `google-chat-mcp-redis-ca`). The service writes it once to `/tmp/memorystore-server-ca.pem` and passes it to `RedisStore` via `ssl_ca_certs` for full TLS verification. Without `REDIS_CA_CERT`, startup fails closed — there is no certificate-verify-off path in production. For local/non-prod only, `ALLOW_REDIS_INSECURE_TLS=1` may be set (do not use on Cloud Run).
 
 This applies even with `max-instances=1` — instance replacement is normal on deploy.
 
@@ -175,15 +177,16 @@ gcloud run deploy $SERVICE \
   --platform managed \
   --allow-unauthenticated \
   --port 8080 \
-  --set-env-vars BASE_URL=https://google-chat-mcp.ruvos.com,REDIS_URL=redis://10.0.0.1:6379/0 \
+  --set-env-vars BASE_URL=https://google-chat-mcp.ruvos.com,REDIS_URL=rediss://:AUTH@10.0.0.1:6378/0 \
   --set-secrets \
     GOOGLE_CLIENT_ID=google-chat-mcp-client-id:latest,\
     GOOGLE_CLIENT_SECRET=google-chat-mcp-client-secret:latest,\
     JWT_SIGNING_KEY=google-chat-mcp-jwt-key:latest,\
-    STORAGE_ENCRYPTION_KEY=google-chat-mcp-storage-key:latest
+    STORAGE_ENCRYPTION_KEY=google-chat-mcp-storage-key:latest,\
+    REDIS_CA_CERT=google-chat-mcp-redis-ca:latest
 ```
 
-Replace `BASE_URL` with the Cloud Run URL or custom domain mapped to the service. Replace `REDIS_URL` with your Memorystore (or shared Redis) connection string. You may also supply it via Secret Manager: add `REDIS_URL=<your-secret>:latest` to `--set-secrets` instead of setting it in `--set-env-vars`.
+Replace `BASE_URL` with the Cloud Run URL or custom domain mapped to the service. Replace `REDIS_URL` with your Memorystore connection string (`rediss://:AUTH@host:6378/0` for SERVER_AUTHENTICATION). You may also supply `REDIS_URL` via Secret Manager: add `REDIS_URL=<your-secret>:latest` to `--set-secrets` instead of setting it in `--set-env-vars`.
 
 ### 7. Custom domain (recommended)
 
@@ -237,7 +240,9 @@ After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}
 | `STORAGE_ENCRYPTION_KEY` | Yes | Fernet key for encrypted token storage |
 | `PORT` | No | HTTP port (Cloud Run sets automatically) |
 | `HOST` | No | Bind address (default `0.0.0.0`) |
-| `REDIS_URL` | **Yes (Cloud Run)** | Shared Redis (Memorystore) — required in production so OAuth/DCR/refresh survives deploys and restarts; service image includes `py-key-value-aio[redis]` |
+| `REDIS_URL` | **Yes (Cloud Run)** | Shared Redis (Memorystore) — `rediss://:AUTH@host:6378/0` with SERVER_AUTHENTICATION; service image includes `py-key-value-aio[redis]` |
+| `REDIS_CA_CERT` | **Yes (Memorystore TLS)** | Memorystore server CA PEM for TLS verification (Secret Manager → Cloud Run env/secret); required for `rediss://` |
+| `ALLOW_REDIS_INSECURE_TLS` | No | `1` for local/non-prod only — skips TLS cert verification on `rediss://` when CA is unset (never set on Cloud Run) |
 | `USE_MEMORY_STORAGE` | No | `true` for local dev only (do not set on Cloud Run) |
 
 ## License
