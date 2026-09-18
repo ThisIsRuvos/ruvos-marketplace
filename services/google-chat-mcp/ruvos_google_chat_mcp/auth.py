@@ -16,6 +16,7 @@ from ruvos_google_chat_mcp.config import (
     OAUTH_SCOPES,
     Settings,
 )
+from ruvos_google_chat_mcp.redis_store import build_redis_store
 
 # Never log bearer tokens, refresh tokens, or secrets.
 _SENSITIVE_PATTERNS = re.compile(
@@ -75,10 +76,8 @@ def build_auth_provider(settings: Settings) -> GoogleProvider:
     redis_url = os.environ.get("REDIS_URL")
 
     if redis_url:
-        from key_value.aio.stores.redis import RedisStore
-
         client_storage = FernetEncryptionWrapper(
-            key_value=RedisStore(url=redis_url),
+            key_value=build_redis_store(redis_url),
             fernet=Fernet(settings.storage_encryption_key.encode()),
         )
     elif use_memory:

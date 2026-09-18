@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.6
+
+- **Fix:** Memorystore `rediss://` TLS now verifies the server CA via `REDIS_CA_CERT` (PEM env/secret) using `ssl_ca_certs`. Fixes `SSL: CERTIFICATE_VERIFY_FAILED` on OAuth token/DCR Redis paths. `rediss://` without CA fails closed at startup (no verify-off in production).
+
 ## 0.5.5
 
 - **Fix:** Declare `py-key-value-aio[redis]` so Cloud Run startup succeeds when `REDIS_URL` is set (`RedisStore` requires the `redis` extra).
