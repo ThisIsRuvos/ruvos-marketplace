@@ -120,6 +120,7 @@ gcloud services enable \
   run.googleapis.com \
   artifactregistry.googleapis.com \
   secretmanager.googleapis.com \
+  redis.googleapis.com \
   --project=PROJECT_ID
 ```
 
@@ -148,7 +149,17 @@ python3 -c "from cryptography.fernet import Fernet; print('STORAGE_ENCRYPTION_KE
 
 Store in Secret Manager (do not commit).
 
-### 5. Build and deploy to Cloud Run
+**Keep `JWT_SIGNING_KEY` and `STORAGE_ENCRYPTION_KEY` stable across deploys.** Rotating either invalidates existing FastMCP JWTs issued to Cursor and encrypted upstream token blobs — users must disconnect and reconnect Google Chat.
+
+### 5. Provision Redis (required for Cloud Run production)
+
+Cloud Run **requires** shared Redis so OAuth state survives deploys and container restarts. Without `REDIS_URL`, FastMCP stores DCR registrations, PKCE/state nonces, and encrypted tokens on ephemeral container disk; a new revision or restart clears that state and Cursor shows **needsAuth**.
+
+Use [Memorystore for Redis](https://cloud.google.com/memorystore/docs/redis) (or equivalent) reachable from the Cloud Run service (VPC connector / Direct VPC egress as appropriate for your project). Note the connection URL, e.g. `redis://10.0.0.1:6379/0`.
+
+This applies even with `max-instances=1` — instance replacement is normal on deploy.
+
+### 6. Build and deploy to Cloud Run
 
 ```bash
 PROJECT_ID=your-project
@@ -164,7 +175,7 @@ gcloud run deploy $SERVICE \
   --platform managed \
   --allow-unauthenticated \
   --port 8080 \
-  --set-env-vars BASE_URL=https://google-chat-mcp.ruvos.com \
+  --set-env-vars BASE_URL=https://google-chat-mcp.ruvos.com,REDIS_URL=redis://10.0.0.1:6379/0 \
   --set-secrets \
     GOOGLE_CLIENT_ID=google-chat-mcp-client-id:latest,\
     GOOGLE_CLIENT_SECRET=google-chat-mcp-client-secret:latest,\
@@ -172,19 +183,15 @@ gcloud run deploy $SERVICE \
     STORAGE_ENCRYPTION_KEY=google-chat-mcp-storage-key:latest
 ```
 
-Replace `BASE_URL` with the Cloud Run URL or custom domain mapped to the service.
+Replace `BASE_URL` with the Cloud Run URL or custom domain mapped to the service. Replace `REDIS_URL` with your Memorystore (or shared Redis) connection string. You may also supply it via Secret Manager: add `REDIS_URL=<your-secret>:latest` to `--set-secrets` instead of setting it in `--set-env-vars`.
 
-### 6. Custom domain (recommended)
+### 7. Custom domain (recommended)
 
 Map `google-chat-mcp.ruvos.com` → Cloud Run service. Update:
 
 - `BASE_URL` env var
 - Google OAuth redirect URI
 - `plugins/ruvos-google-chat/mcp.json` URL (if different from default)
-
-### 7. Multi-instance (optional)
-
-For >1 Cloud Run instance, set `REDIS_URL` to a shared Redis (Memorystore) so OAuth state is consistent across replicas.
 
 ### 8. Verify deployment
 
@@ -230,8 +237,8 @@ After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}
 | `STORAGE_ENCRYPTION_KEY` | Yes | Fernet key for encrypted token storage |
 | `PORT` | No | HTTP port (Cloud Run sets automatically) |
 | `HOST` | No | Bind address (default `0.0.0.0`) |
-| `REDIS_URL` | No | Shared storage for multi-instance |
-| `USE_MEMORY_STORAGE` | No | `true` for local dev only |
+| `REDIS_URL` | **Yes (Cloud Run)** | Shared Redis (Memorystore) — required in production so OAuth/DCR/refresh survives deploys and restarts |
+| `USE_MEMORY_STORAGE` | No | `true` for local dev only (do not set on Cloud Run) |
 
 ## License
 
