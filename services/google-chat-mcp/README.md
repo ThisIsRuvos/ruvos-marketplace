@@ -237,7 +237,7 @@ After deploy, confirm `plugins/ruvos-google-chat/mcp.json` points at `{BASE_URL}
 | `STORAGE_ENCRYPTION_KEY` | Yes | Fernet key for encrypted token storage |
 | `PORT` | No | HTTP port (Cloud Run sets automatically) |
 | `HOST` | No | Bind address (default `0.0.0.0`) |
-| `REDIS_URL` | **Yes (Cloud Run)** | Shared Redis (Memorystore) — required in production so OAuth/DCR/refresh survives deploys and restarts |
+| `REDIS_URL` | **Yes (Cloud Run)** | Shared Redis (Memorystore) — required in production so OAuth/DCR/refresh survives deploys and restarts; service image includes `py-key-value-aio[redis]` |
 | `USE_MEMORY_STORAGE` | No | `true` for local dev only (do not set on Cloud Run) |
 
 ## License
