@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5
+
+- **Fix:** Declare `py-key-value-aio[redis]` so Cloud Run startup succeeds when `REDIS_URL` is set (`RedisStore` requires the `redis` extra).
+
 ## 0.5.4
 
 - **Fix:** App Send registry `put` now stores a `dict` (`{"registered": true}`) instead of bare string `"1"`, matching `key_value` `BaseStore.put` type hints. Restores `app_send_message` after v0.5.3 deploy regression.
