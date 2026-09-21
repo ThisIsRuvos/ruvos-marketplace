@@ -375,8 +375,18 @@ def build_cell_fill_requests(
     return requests
 
 
+OUTLINE_BODY_NOTE = (
+    "Outline and plain text cover the document body only. "
+    "Headers and footers are omitted."
+)
+
+
 def summarize_document(document: dict[str, Any]) -> dict[str, Any]:
-    """Return a compact outline (headings, paragraphs, lists, tables) plus plain text."""
+    """Return a compact body outline (headings, paragraphs, lists, tables) plus plain text.
+
+    Header and footer segments are not walked. get_doc callers that need them
+    should read the Doc in the browser, or call set_header_footer.
+    """
     document_id = document.get("documentId")
     outline = _outline_from_body(document)
     lines: list[str] = []
@@ -400,6 +410,8 @@ def summarize_document(document: dict[str, Any]) -> dict[str, Any]:
         "bodyEndIndex": body_end_index(document),
         "text": "\n".join(line for line in lines if line).strip(),
         "outline": outline,
+        "outlineScope": "body",
+        "outlineNote": OUTLINE_BODY_NOTE,
     }
 
 

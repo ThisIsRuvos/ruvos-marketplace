@@ -45,8 +45,9 @@ This Connect does **not** request Drive (`drive` or `drive.file`), Gmail, or Cal
 |------|----------------|
 | `create_doc` | Create a Google Doc. Optional `blocks` write the first body in the same call. Returns `documentId` and `https://docs.google.com/document/d/<id>/edit`. |
 | `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. |
-| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`). |
-| `get_doc` | Read title, URL, plain text, and an outline back from that Doc. |
+| `set_header_footer` | Set default and optional first-page header/footer text on an existing Doc. Optional `page_number` right-aligns that default segment. |
+| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `createHeader`, `createFooter`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. |
+| `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). |
 
 `blocks` is a list of objects:
 
@@ -57,6 +58,14 @@ This Connect does **not** request Drive (`drive` or `drive.file`), Gmail, or Cal
 - `{"type": "table", "header": true, "rows": [["H1", "H2"], ["a", "b"]]}`
 
 Do not pass `type: html`, `docx`, `word`, or `markdown`. Those are rejected. Markdown characters inside a paragraph are stored as literal text; they are not a file upload and they are not rendered as a Doc export.
+
+`set_header_footer` takes `header` and/or `footer`:
+
+- `default` — text for every page, or for pages after the first when `first_page` is set
+- `first_page` — text for page 1. This turns on different first-page header/footer for both the header and the footer
+- `page_number` — `true` right-aligns the default segment
+
+`get_doc` does not echo that header or footer back. Confirm them in the Doc UI.
 
 ## Workspace BAA
 
@@ -102,9 +111,24 @@ Prove on a **non-PHI sample Doc first**. NFRHC comes only after the BAA check ab
 ```
 
 4. Refresh the Doc in the browser. Headings, lists, and the table from step 2 are there, and `DRAFT` now reads `FINAL`.
-5. `get_doc` on the same id returns that text.
+5. `get_doc` on the same id returns that text. The outline is the body. It omits headers and footers.
 
-If step 3 does not show up in the Doc UI, the soft-prove failed. Hand back the Doc URL only after the UI shows both writes.
+6. On the **same** `documentId`, `set_header_footer`:
+
+```json
+{
+  "header": {"default": "Ruvos — Confidential"},
+  "footer": {"page_number": true}
+}
+```
+
+7. Refresh the Doc. The header reads `Ruvos — Confidential`. Headings, lists, the table, and `FINAL` from the earlier steps are still in the body.
+8. `get_doc` on the same id still returns that body text. `outlineScope` is `body`. The header and footer are absent from the outline.
+9. Footer page number: the call creates the footer and right-aligns it. `pageNumber.liveField` is false on a new footer. `documents.batchUpdate` can read an existing AutoText `PAGE_NUMBER` and cannot insert one. Click the footer and use Insert → Page numbers, then confirm the number in the UI. Leave the body and the table as they are.
+
+If step 3 or the header in step 7 does not show up in the Doc UI, the soft-prove failed. Hand back the Doc URL only after the UI shows the body writes and the header text.
+
+To set a different first page, pass `first_page` as well as `default` (non-PHI text only). Example: `"first_page": "Cover"` and `"default": "Ruvos — Confidential"`.
 
 ### 2. NFRHC
 

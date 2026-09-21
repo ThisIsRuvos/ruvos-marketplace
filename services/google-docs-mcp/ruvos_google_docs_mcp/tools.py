@@ -12,6 +12,7 @@ from ruvos_google_docs_mcp.config import MAX_TITLE_CHARS
 from ruvos_google_docs_mcp.docs_client import (
     IN_PLACE_NOTE,
     DocsApiError,
+    apply_header_footer,
     apply_structured_body,
     batch_update_document,
     create_document,
@@ -37,6 +38,7 @@ CREATE_DOC_DESCRIPTION = (
 GET_DOC_DESCRIPTION = (
     "Read a Google Doc by documentId or docs.google.com URL. Returns the title, "
     "URL, plain text, and an outline of headings, paragraphs, lists, and tables. "
+    "The outline is the document body only. Headers and footers are omitted. "
     "Use this before a follow-up edit on the same documentId. "
     + _HANDOFF_BAN
 )
@@ -55,9 +57,28 @@ REPLACE_BODY_DESCRIPTION = (
 BATCH_UPDATE_DOC_DESCRIPTION = (
     "Apply raw Google Docs documents.batchUpdate requests to an existing documentId "
     "in place (insertText, updateParagraphStyle, createParagraphBullets, insertTable, "
-    "replaceAllText, and other body-edit requests). Use this for a surgical follow-up "
-    "edit after create_doc or replace_body — for example replaceAllText — and then "
-    "refresh the Doc. Returns the Docs API replies plus the document URL. "
+    "replaceAllText, createHeader, createFooter, and other allowed edits). "
+    "insertText and updateParagraphStyle may target a header or footer segmentId. "
+    "Use this for a surgical follow-up edit after create_doc, replace_body, or "
+    "set_header_footer — for example replaceAllText — and then refresh the Doc. "
+    "Returns the Docs API replies plus the document URL. "
+    + _HANDOFF_BAN
+)
+
+SET_HEADER_FOOTER_DESCRIPTION = (
+    "Set the default and optional first-page header and/or footer on an existing "
+    "Google Doc in place. header and footer each accept "
+    '{default: "text", first_page: "text", page_number: true}. '
+    "default is shown on every page, or on pages after the first when first_page "
+    "is set (that turns on useFirstPageHeaderFooter for both the header and the "
+    "footer). page_number right-aligns the default segment via updateParagraphStyle. "
+    'Example: header {"default": "Ruvos — Confidential"} and footer {"page_number": true}. '
+    "The Docs API cannot insert a live AutoText PAGE_NUMBER field. If one is already "
+    "in the segment it is kept and pageNumber.liveField is true; otherwise the footer "
+    "or header segment is created and pageNumber.liveField is false — add the number "
+    "in the Doc UI with Insert > Page numbers. "
+    "get_doc's outline stays body-only and omits headers and footers. Body and tables "
+    "are left unchanged. "
     + _HANDOFF_BAN
 )
 
@@ -150,6 +171,20 @@ def register_tools(mcp: FastMCP) -> None:
             normalize_document_id(document_id),
             blocks,
             mode=mode,
+        )
+
+    @mcp.tool(name="set_header_footer", description=SET_HEADER_FOOTER_DESCRIPTION)
+    async def set_header_footer(
+        document_id: str,
+        header: dict[str, Any] | None = None,
+        footer: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        return await apply_header_footer(
+            access_token,
+            normalize_document_id(document_id),
+            header,
+            footer,
         )
 
     @mcp.tool(name="batch_update_doc", description=BATCH_UPDATE_DOC_DESCRIPTION)

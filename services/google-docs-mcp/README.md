@@ -22,13 +22,18 @@ Docs scopes are **not** added to the Chat Connect consent. `https://www.googleap
 | Tool | Docs API | Description |
 |------|----------|-------------|
 | `create_doc` | `documents.create`, then `batchUpdate` if `blocks` is set | Create a Doc; return `documentId` + URL |
-| `get_doc` | `documents.get` | Title, URL, plain text, outline |
+| `get_doc` | `documents.get` | Title, URL, plain text, body outline. Headers and footers are omitted |
 | `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables |
-| `batch_update_doc` | `documents.batchUpdate` | Raw body-edit requests on the same `documentId` (follow-up edit) |
+| `set_header_footer` | `documents.batchUpdate` | Default vs first-page header/footer text, optional page-number slot |
+| `batch_update_doc` | `documents.batchUpdate` | Raw allowed requests on the same `documentId` (follow-up edit) |
 
 Tables are inserted in their own `batchUpdate`, then cell text is written from a fresh `documents.get`. The Docs API shifts cell indexes if you write them in the same batch as `insertTable`.
 
-`batch_update_doc` allowlists body-edit request keys (`insertText`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, …). Other keys are rejected.
+`get_doc` requests `body` and `lists` only. `outlineScope` is `body`. Header and footer segments are not part of the outline or the plain text.
+
+`set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. The same `documents` scope covers this. No Drive scope is added.
+
+`batch_update_doc` allowlists edit request keys (`insertText`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, …). `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
 
 ## AuthZ locks
 
