@@ -22,7 +22,7 @@ Cursor / Grok Bot **Team Marketplace** for Ruvos plugins.
 2. Marketplace Access: All Members. Auto Refresh on.
 3. Customize → install **Ruvos Google Chat** and/or **Ruvos Google Docs** → Connect (OAuth via Ruvos AS; no Google client secret in Cursor).
 
-Google Docs edits the Doc in place (`documents.batchUpdate`). The artifact is the Doc. Scope is `documents` (plus openid and email). Confirm the Workspace BAA covers Docs before NFRHC or other PHI-adjacent text goes into a native Doc; soft-prove a non-PHI sample first. See [`plugins/ruvos-google-docs/README.md`](plugins/ruvos-google-docs/README.md).
+Google Docs edits the Doc in place (`documents.batchUpdate`), including body blocks and headers/footers. The artifact is the Doc. Scope is `documents` (plus openid and email). Confirm the Workspace BAA covers Docs before NFRHC or other PHI-adjacent text goes into a native Doc; soft-prove a non-PHI sample first. See [`plugins/ruvos-google-docs/README.md`](plugins/ruvos-google-docs/README.md).
 
 ## Deploy
 

@@ -36,6 +36,8 @@ MAX_TABLE_ROWS = 50
 MAX_TABLE_COLS = 20
 MAX_BATCH_REQUESTS = 100
 MAX_TITLE_CHARS = 250
+# Header and footer strings are short running text, not the document body.
+MAX_HEADER_FOOTER_CHARS = 2_000
 
 
 @dataclass(frozen=True, slots=True)

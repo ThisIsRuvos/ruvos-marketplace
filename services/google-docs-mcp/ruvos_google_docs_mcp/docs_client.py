@@ -24,6 +24,17 @@ from ruvos_google_docs_mcp.blocks import (
     summarize_document,
     validate_blocks,
 )
+from ruvos_google_docs_mcp.headers import (
+    HeaderFooterSlot,
+    compile_segment_requests,
+    create_segment_request,
+    created_segment_id,
+    normalize_header_footer,
+    page_number_status,
+    segment_for,
+    style_id,
+    use_first_page_request,
+)
 from ruvos_google_docs_mcp.config import (
     DOCS_API_URL,
     DOCUMENTS_SCOPE,
@@ -36,8 +47,9 @@ _DOC_URL_RE = re.compile(
 )
 _DOC_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 
-# Body edits Annie needs, plus the structural requests a follow-up edit uses.
-# Unknown keys are rejected so this cannot become a file-upload proxy.
+# Body edits, plus header/footer creation. insertText, deleteContentRange, and
+# updateParagraphStyle stay allowed when their range uses a header or footer
+# segmentId. Unknown keys are rejected so this cannot become a file-upload proxy.
 ALLOWED_BATCH_REQUESTS = frozenset(
     {
         "insertText",
@@ -62,10 +74,15 @@ ALLOWED_BATCH_REQUESTS = frozenset(
         "insertPageBreak",
         "insertSectionBreak",
         "insertInlineImage",
+        "createHeader",
+        "createFooter",
     }
 )
 
+# Body + lists only. Headers and footers are omitted so get_doc's outline stays
+# a body outline.
 _GET_FIELDS = "documentId,title,revisionId,body,lists"
+_HEADER_FOOTER_FIELDS = "documentId,title,documentStyle,headers,footers,body"
 
 IN_PLACE_NOTE = (
     "Edited the Google Doc in place via documents.batchUpdate. "
@@ -115,8 +132,10 @@ def validate_batch_requests(requests: Any) -> list[dict[str, Any]]:
         if key not in ALLOWED_BATCH_REQUESTS:
             raise BlockError(
                 f"requests[{index}] uses unsupported request '{key}'. "
-                "Only Google Docs documents.batchUpdate body edits are accepted "
-                "(insertText, replaceAllText, updateParagraphStyle, insertTable, ...). "
+                "Only Google Docs documents.batchUpdate edits are accepted "
+                "(insertText, updateParagraphStyle, insertTable, createHeader, "
+                "createFooter, ...), including insertText and updateParagraphStyle "
+                "on a header or footer segmentId. "
                 "Do not upload HTML, Word/.docx, or markdown."
             )
         cleaned.append(request)
@@ -152,13 +171,14 @@ async def get_document(
     document_id: str,
     *,
     timeout: float = 30.0,
+    fields: str | None = None,
 ) -> dict[str, Any]:
-    """Fetch a document (body + lists) for readback and table cell indexes."""
+    """Fetch a document. The default mask is body + lists (no headers/footers)."""
     return await _request(
         "GET",
         f"{DOCS_API_URL}/documents/{document_id}",
         access_token,
-        params={"fields": _GET_FIELDS},
+        params={"fields": fields or _GET_FIELDS},
         timeout=timeout,
     )
 
@@ -263,6 +283,248 @@ async def apply_structured_body(
     return summary
 
 
+async def apply_header_footer(
+    access_token: str,
+    document_id: str,
+    header: Any,
+    footer: Any,
+    *,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Set default and first-page header/footer text, with optional page numbers.
+
+    Page numbers right-align the segment. A live AutoText PAGE_NUMBER field is
+    kept when it is already present. The Docs API cannot insert a new one.
+    Body content is left unchanged. get_doc still outlines the body only.
+    """
+    slots = normalize_header_footer(header, footer)
+    document = await get_document(
+        access_token,
+        document_id,
+        timeout=timeout,
+        fields=_HEADER_FOOTER_FIELDS,
+    )
+
+    segment_ids: dict[tuple[str, str], str] = {}
+    for side, slot in slots.items():
+        if slot.writes_default() or slot.writes_first_page():
+            document, segment_id = await _ensure_default_segment(
+                access_token,
+                document_id,
+                document,
+                side,
+                timeout=timeout,
+            )
+            segment_ids[(side, "default")] = segment_id
+
+    written: dict[str, Any] = {}
+    for side, slot in slots.items():
+        if not slot.writes_default():
+            continue
+        segment_id = segment_ids[(side, "default")]
+        written[side] = await _write_segment(
+            access_token,
+            document_id,
+            document,
+            side,
+            segment_id,
+            slot.default_text,
+            page_number=slot.page_number,
+            timeout=timeout,
+        )
+
+    if any(slot.writes_first_page() for slot in slots.values()):
+        document = await _ensure_first_page_segments(
+            access_token,
+            document_id,
+            document,
+            slots,
+            timeout=timeout,
+        )
+        for side, slot in slots.items():
+            if not slot.writes_first_page():
+                continue
+            id_key = "firstPageHeaderId" if side == "header" else "firstPageFooterId"
+            segment_id = style_id(document, id_key)
+            if not segment_id:
+                url = document_url(document_id)
+                raise DocsApiError(
+                    f"The default {side} segment exists on {document_id} ({url}) "
+                    "but the Docs API did not return a first-page "
+                    f"{side} id after useFirstPageHeaderFooter was enabled."
+                )
+            segment_ids[(side, "first_page")] = segment_id
+            await _write_segment(
+                access_token,
+                document_id,
+                document,
+                side,
+                segment_id,
+                slot.first_page_text,
+                page_number=False,
+                timeout=timeout,
+            )
+            side_result = written.setdefault(side, {})
+            side_result["defaultSegmentId"] = segment_ids[(side, "default")]
+            side_result["firstPageSegmentId"] = segment_id
+            if slot.first_page_text is not None:
+                side_result["firstPageText"] = slot.first_page_text
+
+    result: dict[str, Any] = {
+        "documentId": document_id,
+        "url": document_url(document_id),
+        "title": document.get("title"),
+        "message": (
+            "Updated the header/footer in place via documents.batchUpdate. "
+            "Refresh the Doc to see it. get_doc's outline is the body only and "
+            "omits headers and footers. " + IN_PLACE_NOTE
+        ),
+    }
+    for side in ("header", "footer"):
+        if side in slots:
+            result[side] = written.get(side) or {"defaultSegmentId": segment_ids.get((side, "default"))}
+    return result
+
+
+async def _ensure_default_segment(
+    access_token: str,
+    document_id: str,
+    document: dict[str, Any],
+    side: str,
+    *,
+    timeout: float,
+) -> tuple[dict[str, Any], str]:
+    id_key = "defaultHeaderId" if side == "header" else "defaultFooterId"
+    existing = style_id(document, id_key)
+    if existing:
+        return document, existing
+
+    request = create_segment_request(side)
+    try:
+        reply = await batch_update_document(
+            access_token,
+            document_id,
+            validate_batch_requests([request]),
+            timeout=timeout,
+        )
+    except DocsApiError as exc:
+        if exc.status_code != 400 or "already exists" not in str(exc).lower():
+            raise
+        document = await get_document(
+            access_token,
+            document_id,
+            timeout=timeout,
+            fields=_HEADER_FOOTER_FIELDS,
+        )
+        existing = style_id(document, id_key)
+        if not existing:
+            raise
+        return document, existing
+
+    segment_id = created_segment_id(reply, side)
+    document = await get_document(
+        access_token,
+        document_id,
+        timeout=timeout,
+        fields=_HEADER_FOOTER_FIELDS,
+    )
+    if not style_id(document, id_key):
+        style = dict(document.get("documentStyle") or {})
+        style[id_key] = segment_id
+        document = {**document, "documentStyle": style}
+    return document, segment_id
+
+
+async def _ensure_first_page_segments(
+    access_token: str,
+    document_id: str,
+    document: dict[str, Any],
+    slots: dict[str, HeaderFooterSlot],
+    *,
+    timeout: float,
+) -> dict[str, Any]:
+    needed = [
+        ("header", "firstPageHeaderId"),
+        ("footer", "firstPageFooterId"),
+    ]
+    required = [key for side, key in needed if slots.get(side) and slots[side].writes_first_page()]
+
+    async def reload() -> dict[str, Any]:
+        return await get_document(
+            access_token,
+            document_id,
+            timeout=timeout,
+            fields=_HEADER_FOOTER_FIELDS,
+        )
+
+    def ready(doc: dict[str, Any]) -> bool:
+        return all(style_id(doc, key) for key in required)
+
+    if ready(document):
+        return document
+
+    await batch_update_document(
+        access_token,
+        document_id,
+        validate_batch_requests([use_first_page_request(True)]),
+        timeout=timeout,
+    )
+    document = await reload()
+    if ready(document):
+        return document
+
+    await batch_update_document(
+        access_token,
+        document_id,
+        validate_batch_requests([use_first_page_request(False)]),
+        timeout=timeout,
+    )
+    await batch_update_document(
+        access_token,
+        document_id,
+        validate_batch_requests([use_first_page_request(True)]),
+        timeout=timeout,
+    )
+    return await reload()
+
+
+async def _write_segment(
+    access_token: str,
+    document_id: str,
+    document: dict[str, Any],
+    side: str,
+    segment_id: str,
+    text: str | None,
+    *,
+    page_number: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    segment = segment_for(document, side, segment_id)
+    requests, live_field = compile_segment_requests(
+        segment_id,
+        segment,
+        text,
+        page_number=page_number,
+    )
+    if requests:
+        await batch_update_document(
+            access_token,
+            document_id,
+            validate_batch_requests(requests),
+            timeout=timeout,
+        )
+    payload: dict[str, Any] = {"defaultSegmentId": segment_id}
+    if text is not None:
+        payload["defaultText"] = text
+    if page_number:
+        payload["pageNumber"] = page_number_status(
+            requested=True,
+            live_field=live_field,
+            segment_id=segment_id,
+        )
+    return payload
+
+
 async def read_document_summary(
     access_token: str,
     document_id: str,
@@ -272,8 +534,10 @@ async def read_document_summary(
     document = await get_document(access_token, document_id, timeout=timeout)
     summary = summarize_document(document)
     summary["message"] = (
-        "Read the Google Doc in place. To change it, call replace_body or "
-        "batch_update_doc on this documentId. Do not export to Word, HTML, or markdown."
+        "Read the Google Doc in place. To change it, call replace_body, "
+        "set_header_footer, or batch_update_doc on this documentId. "
+        "The outline and plain text are the body only; headers and footers are omitted. "
+        "Do not export to Word, HTML, or markdown."
     )
     return summary
 
