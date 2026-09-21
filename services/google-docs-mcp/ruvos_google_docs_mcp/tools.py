@@ -68,7 +68,8 @@ INSERT_IMAGE_DESCRIPTION = (
     "is the end of the body), width_pt, and height_pt (points, native size if "
     "omitted). The server uploads the bytes with drive.file, then insertInlineImage. "
     "A hosted image URL is not accepted. Full drive scope is not used. "
-    "Use a non-PHI image until the Workspace BAA covers this path. "
+    "Non-PHI images only. NFRHC and other PHI-adjacent images wait on the same "
+    "Workspace BAA confirmation as PHI-adjacent Doc text. "
     + _HANDOFF_BAN
 )
 

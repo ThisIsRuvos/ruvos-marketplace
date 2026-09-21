@@ -36,7 +36,7 @@ Tables are inserted in their own `batchUpdate`, then cell text is written from a
 
 `batch_update_doc` allowlists edit request keys (`insertText`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, `insertInlineImage`, …). `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
 
-`insert_image` does not take a hosted URL. It uploads the bytes with Drive multipart (`uploadType=multipart`, 5 MiB cap), shares that staging file as anyone-with-the-link for the Docs fetch, calls `insertInlineImage`, then deletes the staging file. The Docs API fetches the image URI without the user token and will not accept raw bytes, so the short-lived link is required. Full `drive` is not used. Non-PHI images only until the Workspace BAA covers this path. If Workspace policy blocks anyone-with-the-link, the insert fails.
+`insert_image` does not take a hosted URL. It uploads the bytes with Drive multipart (`uploadType=multipart`, 5 MiB cap), shares that staging file as anyone-with-the-link for the Docs fetch, calls `insertInlineImage`, then deletes the staging file in a `finally` path even when the insert fails. The Docs API fetches the image URI without the user token and will not accept raw bytes, so the short-lived link is required. That URL is redacted from logs. Full `drive` is not used. If Workspace policy blocks anyone-with-the-link, the insert fails closed and the staging file is still deleted when Drive allows it. Non-PHI images only until the Workspace BAA covers Docs. NFRHC and other PHI-adjacent images use the same BAA gate as Doc text.
 
 ## AuthZ locks
 
@@ -79,9 +79,9 @@ Chat scopes stay on the Chat Connect flow. They are not part of this authorizati
 
 ## Workspace BAA
 
-Docs and Drive are Workspace-covered only if Ruvos has an active Google Workspace BAA **and** the Doc lives in that Workspace (not personal Gmail). Confirm the BAA covers Docs before NFRHC or any PHI-adjacent assessment is written into a native Doc. If the BAA is absent or unclear, keep those assessments in the GitLab wiki or in non-PHI Drive folders until James or Frans confirms.
+Docs and Drive are Workspace-covered only if Ruvos has an active Google Workspace BAA **and** the Doc lives in that Workspace (not personal Gmail). Confirm the BAA covers Docs before NFRHC or any PHI-adjacent assessment, including a PHI-adjacent image, is written into a native Doc. Images use that same gate as Doc text. If the BAA is absent or unclear, keep those assessments and images in the GitLab wiki or in non-PHI Drive folders until James or Frans confirms.
 
-Soft-prove a **non-PHI sample Doc first**, then NFRHC. Steps: [`plugins/ruvos-google-docs/README.md`](../../plugins/ruvos-google-docs/README.md).
+Soft-prove a **non-PHI sample Doc** and a **non-PHI PNG** first. NFRHC text and images wait on the BAA confirmation. Steps: [`plugins/ruvos-google-docs/README.md`](../../plugins/ruvos-google-docs/README.md).
 
 ## Local development
 
@@ -175,7 +175,7 @@ curl -s https://google-docs-mcp.ruvos.com/health
 curl -s https://google-docs-mcp.ruvos.com/.well-known/oauth-authorization-server | jq .
 ```
 
-Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local PNG via `insert_image`; NFRHC waits on the BAA confirmation in the plugin README. Annie confirms the follow-up edit and the visible PNG in the Doc UI. The prove-out artifact is that Doc.
+Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local non-PHI PNG via `insert_image`. NFRHC text and PHI-adjacent images wait on the same BAA confirmation in the plugin README. Annie confirms the follow-up edit and the visible PNG in the Doc UI. The prove-out artifact is that Doc.
 
 Redeploy this Cloud Run service after the scope change so Connect requests `drive.file`. Sync the GitHub marketplace copy when the plugin README, tools, or scopes change. Both of those are Eng follow-ups.
 

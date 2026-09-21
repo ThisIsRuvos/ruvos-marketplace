@@ -26,25 +26,42 @@ from ruvos_google_docs_mcp.config import (
 )
 from ruvos_google_docs_mcp.redis_store import build_redis_store
 
-# Never log bearer tokens, refresh tokens, or secrets.
+# Never log bearer tokens, refresh tokens, secrets, or the short-lived
+# anyone-with-the-link image URL. A Drive file id on its own is fine.
 _SENSITIVE_PATTERNS = re.compile(
     r"(access_token|refresh_token|client_secret|authorization|bearer|"
     r"STORAGE_ENCRYPTION_KEY|JWT_SIGNING_KEY|GOCSPX-)[^\s]*",
     re.IGNORECASE,
 )
+_SHARE_URL_PATTERNS = re.compile(
+    r"https://lh3\.googleusercontent\.com/d/[A-Za-z0-9_-]+(?:=[A-Za-z0-9_-]+)?"
+    r"|https://drive\.google\.com/(?:uc\?|file/d/)[^\s\"'<>]+",
+    re.IGNORECASE,
+)
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Strip tokens and temporary image-share URLs from a log or error string."""
+    if not isinstance(text, str) or not text:
+        return text
+    cleaned = _SENSITIVE_PATTERNS.sub("[REDACTED]", text)
+    return _SHARE_URL_PATTERNS.sub("[REDACTED]", cleaned)
 
 
 class _RedactSensitiveFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = _SENSITIVE_PATTERNS.sub("[REDACTED]", record.msg)
         if record.args:
-            record.args = tuple(
-                _SENSITIVE_PATTERNS.sub("[REDACTED]", str(arg))
-                if isinstance(arg, str)
-                else arg
-                for arg in record.args
-            )
+            try:
+                record.msg = record.getMessage()
+            except Exception:
+                record.msg = str(record.msg)
+            record.args = None
+        if isinstance(record.msg, str):
+            record.msg = redact_sensitive_text(record.msg)
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if isinstance(record.exc_text, str):
+            record.exc_text = redact_sensitive_text(record.exc_text)
         return True
 
 

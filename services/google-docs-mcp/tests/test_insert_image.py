@@ -178,6 +178,7 @@ def _install_client(
     *,
     fail_batch: bool = False,
     fail_delete: bool = False,
+    fail_share: bool = False,
 ) -> list[dict]:
     calls: list[dict] = []
 
@@ -204,6 +205,20 @@ def _install_client(
             if "upload/drive" in url:
                 return _Response(200, {"id": FILE_ID})
             if str(url).endswith("/permissions"):
+                if fail_share:
+                    return _Response(
+                        403,
+                        {
+                            "error": {
+                                "message": (
+                                    "Bad Request. User message: You cannot share "
+                                    "this item because it has been prevented by a "
+                                    "domain policy. "
+                                    f"https://lh3.googleusercontent.com/d/{FILE_ID}"
+                                )
+                            }
+                        },
+                    )
                 return _Response(200, {"id": "perm1"})
             if method == "DELETE":
                 if fail_delete:
@@ -223,7 +238,17 @@ def _install_client(
                 )
             if ":batchUpdate" in url:
                 if fail_batch:
-                    return _Response(400, {"error": {"message": "bad image"}})
+                    return _Response(
+                        400,
+                        {
+                            "error": {
+                                "message": (
+                                    "bad image "
+                                    f"https://lh3.googleusercontent.com/d/{FILE_ID}"
+                                )
+                            }
+                        },
+                    )
                 return _Response(
                     200,
                     {"replies": [{"insertInlineImage": {"objectId": "obj.1"}}]},
@@ -300,7 +325,7 @@ async def test_insert_deletes_staging_file_when_docs_rejects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _install_client(monkeypatch, fail_batch=True)
-    with pytest.raises(DocsApiError, match="bad image"):
+    with pytest.raises(DocsApiError, match="bad image") as caught:
         await insert_inline_image(
             "user-token",
             DOC_ID,
@@ -308,6 +333,51 @@ async def test_insert_deletes_staging_file_when_docs_rejects(
         )
     assert calls[-1]["method"] == "DELETE"
     assert FILE_ID in calls[-1]["url"]
+    assert "googleusercontent" not in str(caught.value)
+    assert "https://" not in str(caught.value)
+    assert not any(":batchUpdate" in call["url"] and call is calls[-1] for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_link_share_policy_fails_closed_and_deletes_staging_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _install_client(monkeypatch, fail_share=True)
+    with pytest.raises(DocsApiError, match="Refusing to insert") as caught:
+        await insert_inline_image(
+            "user-token",
+            DOC_ID,
+            image_base64=base64.b64encode(_png()).decode(),
+        )
+    assert "Workspace policy blocked" in str(caught.value)
+    assert "googleusercontent" not in str(caught.value)
+    assert "https://" not in str(caught.value)
+    assert not any(":batchUpdate" in call["url"] for call in calls)
+    assert calls[-1]["method"] == "DELETE"
+    assert FILE_ID in calls[-1]["url"]
+
+
+def test_log_filter_redacts_share_url_and_keeps_file_id() -> None:
+    import logging
+
+    from ruvos_google_docs_mcp.auth import _RedactSensitiveFilter
+
+    uri = f"https://lh3.googleusercontent.com/d/{FILE_ID}"
+    record = logging.LogRecord(
+        name="test",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="uploaded %s file %s",
+        args=(uri, FILE_ID),
+        exc_info=None,
+    )
+    assert _RedactSensitiveFilter().filter(record)
+    rendered = record.getMessage()
+    assert "googleusercontent" not in rendered
+    assert "https://" not in rendered
+    assert FILE_ID in rendered
+    assert "[REDACTED]" in rendered
 
 
 @pytest.mark.asyncio
