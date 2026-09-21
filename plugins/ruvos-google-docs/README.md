@@ -100,9 +100,9 @@ What happens:
 2. They are uploaded with `drive.file` (multipart, no parent folder, not full `drive`).
 3. The staging file is shared as anyone-with-the-link so the Docs API can fetch it. The Docs API does not send the user's token when it fetches an image, and it does not accept raw bytes.
 4. `insertInlineImage` writes the image into the Doc. Docs stores its own copy.
-5. The staging Drive file is deleted. If delete fails, the tool response includes `stagingFileId` so you can remove it.
+5. The staging Drive file is deleted in a `finally` path, including when `insertInlineImage` fails. If delete fails, the tool response includes `stagingFileId` so you can remove it. The anyone-with-the-link URL is not logged. A Drive file id in a debug line is fine.
 
-That link share is brief and is an implementation detail of the Docs fetch. It is not a caller-supplied public URL. Do not use this path for PHI. If Workspace policy blocks anyone-with-the-link, the insert fails and the staging file is deleted when Drive still allows the delete.
+That link share is brief and is an implementation detail of the Docs fetch. It is not a caller-supplied public URL. If Workspace policy blocks anyone-with-the-link, the insert fails closed (the image is not written) and the staging file is still deleted when Drive allows the delete.
 
 ### Image limits
 
@@ -122,7 +122,7 @@ Google Docs and Drive count as Workspace-covered only when **both** are true:
 - Ruvos has an active Google Workspace BAA, and
 - the Doc lives in that Workspace (Workspace account, not personal Gmail).
 
-Confirm the BAA covers Docs before an NFRHC assessment, or any other PHI-adjacent assessment, is written into a native Doc. If the BAA is absent or unclear, keep those assessments in the GitLab wiki or in non-PHI Drive folders until James or Frans confirms.
+Confirm the BAA covers Docs before an NFRHC assessment, any other PHI-adjacent assessment, or a PHI-adjacent image is written into a native Doc. Images use that same gate as Doc text. If the BAA is absent or unclear, keep those assessments and images in the GitLab wiki or in non-PHI Drive folders until James or Frans confirms.
 
 ## Soft-prove (Annie, after this service is deployed)
 
@@ -180,7 +180,7 @@ To set a different first page, pass `first_page` as well as `default` (non-PHI t
 
 ### 2. Non-PHI inline image (local PNG)
 
-Do this only after the `drive.file` re-consent above. The image must be a synthetic diagram with no patient data and no PHI.
+Do this only after the `drive.file` re-consent above. The image must be a synthetic diagram with no patient data and no PHI. Do not use an NFRHC diagram or any other PHI-adjacent image here. Those wait on the same BAA confirmation as Doc text in section 3.
 
 1. Start from the sample Doc in section 1, or `create_doc` with title `Docs MCP image sample (non-PHI)`.
 2. On that `documentId`, call `insert_image` with the local PNG as `image_base64` (remote Connect) or `image_path` (MCP running on the same machine as the file). Example arguments:
@@ -200,7 +200,7 @@ A hosted URL is not a passing prove. Hand back the Doc URL only after the UI sho
 
 ### 3. NFRHC
 
-After James or Frans confirms the Workspace BAA covers Docs, repeat the same create / `replace_body` / follow-up edit with the NFRHC assessment in a Workspace Doc. Until that confirmation, leave NFRHC in the GitLab wiki or a non-PHI Drive folder.
+After James or Frans confirms the Workspace BAA covers Docs, repeat the same create / `replace_body` / follow-up edit with the NFRHC assessment in a Workspace Doc. That same confirmation is required before an NFRHC or other PHI-adjacent image is inserted. Until that confirmation, leave NFRHC text and images in the GitLab wiki or a non-PHI Drive folder.
 
 ## Server source
 

@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from ruvos_google_docs_mcp.auth import redact_sensitive_text
 from ruvos_google_docs_mcp.blocks import (
     BlockError,
     body_end_index,
@@ -602,7 +603,8 @@ async def insert_inline_image(
 
     file_id: str | None = None
     inserted = False
-    error: Exception | None = None
+    pending: BaseException | None = None
+    delete_error: str | None = None
     result: dict[str, Any] = {}
     try:
         file_id = await _upload_drive_image(access_token, image, timeout=timeout)
@@ -620,21 +622,15 @@ async def insert_inline_image(
             timeout=timeout,
         )
         inserted = True
-    except Exception as exc:
-        error = exc
+    except BaseException as exc:
+        pending = exc
+    finally:
+        delete_error = await _delete_staging_drive_file(
+            access_token, file_id, timeout=timeout
+        )
 
-    delete_error = await _delete_staging_drive_file(access_token, file_id, timeout=timeout)
-    if error is not None:
-        if delete_error and file_id:
-            message = (
-                f"{error} Staging Drive file {file_id} could not be removed "
-                f"({delete_error}). Delete that file in Drive."
-            )
-            if isinstance(error, BlockError):
-                raise BlockError(message) from error
-            status_code = error.status_code if isinstance(error, DocsApiError) else None
-            raise DocsApiError(message, status_code=status_code) from error
-        raise error
+    if pending is not None:
+        _reraise_insert_failure(pending, file_id, delete_error)
 
     object_id = _inline_image_object_id(result)
     payload: dict[str, Any] = {
@@ -661,8 +657,8 @@ async def insert_inline_image(
         payload["stagingFileId"] = file_id
         payload["warning"] = (
             f"The image is in the Doc, but staging Drive file {file_id} is still "
-            f"in Drive ({delete_error}). Delete that file. It was briefly shared "
-            "so the Docs API could fetch it."
+            f"in Drive ({redact_sensitive_text(delete_error)}). Delete that file. "
+            "It was briefly shared so the Docs API could fetch it."
         )
     if not inserted:
         raise DocsApiError("Image insert did not complete.")
@@ -692,26 +688,80 @@ async def _upload_drive_image(
     return file_id
 
 
+_LINK_SHARE_BLOCK_MARKERS = (
+    "shareoutnotpermitted",
+    "shareinnotpermitted",
+    "publishoutnotpermitted",
+    "domain policy",
+    "sharing is disabled",
+    "cannot share",
+    "can't share",
+    "cannot be shared",
+    "external sharing",
+    "link sharing",
+)
+
+
+def _link_share_blocked(detail: str) -> bool:
+    text = detail.lower()
+    return any(marker in text for marker in _LINK_SHARE_BLOCK_MARKERS)
+
+
 async def _share_drive_file_for_docs_fetch(
     access_token: str,
     file_id: str,
     *,
     timeout: float,
 ) -> None:
-    """Let the Docs fetcher read the staging file. drive.file can share files it created."""
+    """Let the Docs fetcher read the staging file. drive.file can share files it created.
+
+    Workspace policies that block anyone-with-the-link fail closed: the image
+    is not inserted. The caller deletes the staging file in a finally block.
+    """
     _require_drive_file_id(file_id)
-    await _request(
-        "POST",
-        f"{DRIVE_API_URL}/files/{file_id}/permissions",
-        access_token,
-        json_body={
-            "type": "anyone",
-            "role": "reader",
-            "allowFileDiscovery": False,
-        },
-        timeout=timeout,
-        api="drive",
-    )
+    try:
+        await _request(
+            "POST",
+            f"{DRIVE_API_URL}/files/{file_id}/permissions",
+            access_token,
+            json_body={
+                "type": "anyone",
+                "role": "reader",
+                "allowFileDiscovery": False,
+            },
+            timeout=timeout,
+            api="drive",
+        )
+    except DocsApiError as exc:
+        if _link_share_blocked(str(exc)):
+            raise DocsApiError(
+                "Workspace policy blocked anyone-with-the-link sharing. "
+                "Refusing to insert the image. "
+                "The staging Drive file is deleted when Drive still allows the delete. "
+                "Full drive scope is not used.",
+                status_code=exc.status_code or 403,
+            ) from exc
+        raise
+
+
+def _reraise_insert_failure(
+    pending: BaseException,
+    file_id: str | None,
+    delete_error: str | None,
+) -> None:
+    """Surface the insert failure after the staging file delete has run."""
+    message = redact_sensitive_text(str(pending))
+    if delete_error and file_id and isinstance(pending, Exception):
+        message = (
+            f"{message} Staging Drive file {file_id} could not be removed "
+            f"({redact_sensitive_text(delete_error)}). Delete that file in Drive."
+        )
+    if message == str(pending) or not isinstance(pending, Exception):
+        raise pending
+    if isinstance(pending, BlockError) and not isinstance(pending, DocsApiError):
+        raise BlockError(message) from pending
+    status_code = pending.status_code if isinstance(pending, DocsApiError) else None
+    raise DocsApiError(message, status_code=status_code) from pending
 
 
 async def _delete_staging_drive_file(
@@ -733,7 +783,7 @@ async def _delete_staging_drive_file(
             api="drive",
         )
     except Exception as exc:
-        return str(exc)
+        return redact_sensitive_text(str(exc))
     return None
 
 
@@ -814,7 +864,7 @@ def _parse_response(response: httpx.Response, *, api: str = "docs") -> dict[str,
             status_code=401,
         )
     if response.status_code == 403:
-        detail = _extract_error_message(response)
+        detail = redact_sensitive_text(_extract_error_message(response))
         if api == "drive":
             raise DocsApiError(
                 "Google Drive refused the call (HTTP 403). "
@@ -842,7 +892,7 @@ def _parse_response(response: httpx.Response, *, api: str = "docs") -> dict[str,
             status_code=404,
         )
     if response.status_code >= 400:
-        detail = _extract_error_message(response)
+        detail = redact_sensitive_text(_extract_error_message(response))
         label = "Drive API" if api == "drive" else "Docs API"
         raise DocsApiError(
             f"{label} error (HTTP {response.status_code}): {detail}",
