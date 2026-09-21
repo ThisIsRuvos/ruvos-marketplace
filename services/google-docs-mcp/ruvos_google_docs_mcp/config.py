@@ -7,18 +7,18 @@ from dataclasses import dataclass
 
 # Least privilege for in-place Docs edits (architect confirm, no Option 1 veto).
 # `documents` authorizes documents.create / documents.get / documents.batchUpdate.
-# Drive file-create / parent (`drive.file`) is not requested: this server does
-# not set a parent folder and does not upload a blob. Add `drive.file` only if
-# a Workspace parent folder becomes required. Do not add full `drive`, Gmail,
-# or Calendar. openid + userinfo.email match the Chat middle layer so the
+# `drive.file` authorizes upload of an image this app creates, so insertInlineImage
+# can fetch it. Callers do not pass a hosted image URL. Do not add full `drive`,
+# Gmail, or Calendar. openid + userinfo.email match the Chat middle layer so the
 # token has a subject.
 OPENID_SCOPES: tuple[str, ...] = (
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",
 )
 DOCUMENTS_SCOPE = "https://www.googleapis.com/auth/documents"
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
-OAUTH_SCOPES: tuple[str, ...] = OPENID_SCOPES + (DOCUMENTS_SCOPE,)
+OAUTH_SCOPES: tuple[str, ...] = OPENID_SCOPES + (DOCUMENTS_SCOPE, DRIVE_FILE_SCOPE)
 
 # Cursor MCP OAuth redirect URIs — exact-match allowlist, same as Google Chat.
 CURSOR_REDIRECT_URIS: tuple[str, ...] = (
@@ -27,7 +27,18 @@ CURSOR_REDIRECT_URIS: tuple[str, ...] = (
 )
 
 DOCS_API_URL = "https://docs.googleapis.com/v1"
+DRIVE_API_URL = "https://www.googleapis.com/drive/v3"
+DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+
+# insertInlineImage accepts PNG, JPEG, and GIF under 50MB and 25 megapixels.
+# This helper uses Drive multipart upload, which caps the body at 5 MiB.
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 25_000_000
+MAX_IMAGE_DIMENSION_PT = 2000.0
+IMAGE_MIME_PNG = "image/png"
+IMAGE_MIME_JPEG = "image/jpeg"
+IMAGE_MIME_GIF = "image/gif"
 
 # Docs API indexes are UTF-16 code units. Cap payload size before we build requests.
 MAX_BLOCKS = 200

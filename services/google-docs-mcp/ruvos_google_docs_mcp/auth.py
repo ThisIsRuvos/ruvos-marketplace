@@ -2,9 +2,10 @@
 
 Mirrors ``services/google-chat-mcp`` (Ruvos AS + DCR + PKCE). This process is a
 sibling MCP so Docs write scopes are not added to the Chat Connect consent.
-Ops reuse the existing Ruvos Google OAuth client — add the Docs scopes and this
-service's redirect URI. Do not create a second Google client and do not put a
-client secret in Cursor.
+Ops reuse the existing Ruvos Google OAuth client — add the Docs scopes
+(`documents` and `drive.file`) and this service's redirect URI. Do not create
+a second Google client, do not add full `drive`, and do not put a client
+secret in Cursor.
 """
 
 from __future__ import annotations

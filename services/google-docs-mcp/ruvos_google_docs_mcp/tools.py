@@ -8,7 +8,11 @@ from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 
 from ruvos_google_docs_mcp.blocks import BlockError, document_url
-from ruvos_google_docs_mcp.config import MAX_TITLE_CHARS
+from ruvos_google_docs_mcp.config import (
+    MAX_IMAGE_BYTES,
+    MAX_IMAGE_PIXELS,
+    MAX_TITLE_CHARS,
+)
 from ruvos_google_docs_mcp.docs_client import (
     IN_PLACE_NOTE,
     DocsApiError,
@@ -16,6 +20,7 @@ from ruvos_google_docs_mcp.docs_client import (
     apply_structured_body,
     batch_update_document,
     create_document,
+    insert_inline_image,
     normalize_document_id,
     read_document_summary,
     validate_batch_requests,
@@ -51,6 +56,19 @@ REPLACE_BODY_DESCRIPTION = (
     "mode=replace clears the existing body first; mode=append inserts at the end. "
     "Headings, lists, and tables are written with documents.batchUpdate. "
     "A second call on the same documentId is how a follow-up edit sticks. "
+    + _HANDOFF_BAN
+)
+
+INSERT_IMAGE_DESCRIPTION = (
+    "Insert a PNG, JPEG, or GIF into a Google Doc in place on documentId. "
+    "Pass image_base64 (standard base64 or a data:image/...;base64 URL) or "
+    "image_path (a .png, .jpg, .jpeg, or .gif file on the MCP server). "
+    f"Limits: those three formats, {MAX_IMAGE_BYTES} bytes (5 MiB), and "
+    f"{MAX_IMAGE_PIXELS} pixels. Optional index (UTF-16 body location; default "
+    "is the end of the body), width_pt, and height_pt (points, native size if "
+    "omitted). The server uploads the bytes with drive.file, then insertInlineImage. "
+    "A hosted image URL is not accepted. Full drive scope is not used. "
+    "Use a non-PHI image until the Workspace BAA covers this path. "
     + _HANDOFF_BAN
 )
 
@@ -203,3 +221,23 @@ def register_tools(mcp: FastMCP) -> None:
             "writeControl": result.get("writeControl"),
             "message": IN_PLACE_NOTE,
         }
+
+    @mcp.tool(name="insert_image", description=INSERT_IMAGE_DESCRIPTION)
+    async def insert_image(
+        document_id: str,
+        image_base64: str | None = None,
+        image_path: str | None = None,
+        index: int | None = None,
+        width_pt: float | None = None,
+        height_pt: float | None = None,
+    ) -> dict[str, Any]:
+        access_token, _user = _require_user_token()
+        return await insert_inline_image(
+            access_token,
+            normalize_document_id(document_id),
+            image_base64=image_base64,
+            image_path=image_path,
+            index=index,
+            width_pt=width_pt,
+            height_pt=height_pt,
+        )

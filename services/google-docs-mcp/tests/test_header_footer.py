@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from ruvos_google_docs_mcp.blocks import BlockError, summarize_document
-from ruvos_google_docs_mcp.config import OAUTH_SCOPES
+from ruvos_google_docs_mcp.config import DRIVE_FILE_SCOPE, OAUTH_SCOPES
 from ruvos_google_docs_mcp.docs_client import (
     DocsApiError,
     _GET_FIELDS,
@@ -216,7 +216,8 @@ def test_get_doc_field_mask_skips_headers_and_footers() -> None:
     assert "headers" not in _GET_FIELDS
     assert "footers" not in _GET_FIELDS
     assert "body" in _GET_FIELDS
-    assert not any("drive" in scope for scope in OAUTH_SCOPES)
+    assert DRIVE_FILE_SCOPE in OAUTH_SCOPES
+    assert "https://www.googleapis.com/auth/drive" not in OAUTH_SCOPES
 
 
 def test_outline_skips_header_and_keeps_body_table() -> None:

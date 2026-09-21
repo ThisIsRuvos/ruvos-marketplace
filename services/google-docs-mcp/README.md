@@ -9,7 +9,7 @@ Cursor ──DCR/OAuth──► ruvos-google-docs-mcp (FastMCP OAuthProxy)
                            └──► docs.googleapis.com (user Bearer, per request)
 ```
 
-The Cursor plugin does **not** point at a featured Google Drive MCP. Users never paste a Google client secret into Cursor. This server does not upload HTML, Word/`.docx`, or markdown.
+The Cursor plugin does **not** point at a featured Google Drive MCP. Users never paste a Google client secret into Cursor. This server does not upload HTML, Word/`.docx`, or markdown. Inline images are PNG, JPEG, or GIF bytes uploaded with `drive.file`, then inserted with `insertInlineImage`. Callers do not pass a hosted image URL.
 
 ## Why this is a sibling of Google Chat
 
@@ -26,14 +26,17 @@ Docs scopes are **not** added to the Chat Connect consent. `https://www.googleap
 | `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables |
 | `set_header_footer` | `documents.batchUpdate` | Default vs first-page header/footer text, optional page-number slot |
 | `batch_update_doc` | `documents.batchUpdate` | Raw allowed requests on the same `documentId` (follow-up edit) |
+| `insert_image` | Drive `files.create` (`drive.file`) then `insertInlineImage` | PNG, JPEG, or GIF bytes into the Doc. Optional index and point size |
 
 Tables are inserted in their own `batchUpdate`, then cell text is written from a fresh `documents.get`. The Docs API shifts cell indexes if you write them in the same batch as `insertTable`.
 
 `get_doc` requests `body` and `lists` only. `outlineScope` is `body`. Header and footer segments are not part of the outline or the plain text.
 
-`set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. The same `documents` scope covers this. No Drive scope is added.
+`set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. Headers and footers use the `documents` scope only.
 
-`batch_update_doc` allowlists edit request keys (`insertText`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, …). `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+`batch_update_doc` allowlists edit request keys (`insertText`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, `insertInlineImage`, …). `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+
+`insert_image` does not take a hosted URL. It uploads the bytes with Drive multipart (`uploadType=multipart`, 5 MiB cap), shares that staging file as anyone-with-the-link for the Docs fetch, calls `insertInlineImage`, then deletes the staging file. The Docs API fetches the image URI without the user token and will not accept raw bytes, so the short-lived link is required. Full `drive` is not used. Non-PHI images only until the Workspace BAA covers this path. If Workspace policy blocks anyone-with-the-link, the insert fails.
 
 ## AuthZ locks
 
@@ -47,7 +50,7 @@ Tables are inserted in their own `batchUpdate`, then cell text is written from a
 | No secrets in logs | Log redaction filter |
 | Revoke on disconnect | `upstream_revocation_endpoint` → `oauth2.googleapis.com/revoke` |
 | No shared broker token | Clients receive FastMCP JWTs only |
-| No file handoff | In-place `batchUpdate` only. No export and no re-upload |
+| No file handoff | In-place `batchUpdate` only. No HTML, Word, or markdown upload. Images are bytes in, Doc copy stored, staging Drive file deleted |
 | Token vault | Encrypted server-side token store. Never paste tokens into Chat, issues, or logs |
 | Workspace user | Connect as a Frans Workspace user for EA tooling. Docs belong in that Workspace, not personal Gmail |
 
@@ -57,22 +60,22 @@ Tables are inserted in their own `batchUpdate`, then cell text is written from a
 openid
 https://www.googleapis.com/auth/userinfo.email
 https://www.googleapis.com/auth/documents
+https://www.googleapis.com/auth/drive.file
 ```
 
-`documents` is the create/edit scope for `documents.create`, `documents.get`, and `documents.batchUpdate`. Edits stay on that Doc. This server does not export the Doc and does not re-upload a file.
+`documents` is the create/edit scope for `documents.create`, `documents.get`, and `documents.batchUpdate`. `drive.file` uploads an image this app creates so `insertInlineImage` can run. Edits stay on that Doc. This server does not export the Doc and does not re-upload HTML, Word, or markdown.
 
 Not requested:
 
 | Scope | Why it is absent |
 |-------|------------------|
-| `https://www.googleapis.com/auth/drive.file` | File create / parent only. Not needed until a Doc must be placed in a specific folder. Add this scope then, not full `drive`. |
-| `https://www.googleapis.com/auth/drive` | Broader than file create / parent. |
+| `https://www.googleapis.com/auth/drive` | Broader than files this app creates. Image upload uses `drive.file` only. |
 | Gmail scopes | Not used. The shared OAuth client does not gain them from this Connect. |
 | Calendar scopes | Not used. Same rule. |
 
 Chat scopes stay on the Chat Connect flow. They are not part of this authorization request.
 
-**Re-consent** after `documents` is added on the Google consent screen: disconnect and reconnect **Ruvos Google Docs** in Cursor. Chat Connect is unchanged.
+**Re-consent** after `drive.file` is added on the Google consent screen: disconnect and reconnect **Ruvos Google Docs** in Cursor, then approve the new screen. Existing tokens do not gain the scope. Chat Connect is unchanged. Steps: [`plugins/ruvos-google-docs/README.md`](../../plugins/ruvos-google-docs/README.md).
 
 ## Workspace BAA
 
@@ -105,19 +108,20 @@ pytest
 ```bash
 gcloud services enable \
   docs.googleapis.com \
+  drive.googleapis.com \
   run.googleapis.com \
   artifactregistry.googleapis.com \
   secretmanager.googleapis.com \
   --project=PROJECT_ID
 ```
 
-Enable `drive.googleapis.com` later only if `drive.file` is added for a parent folder. This service does not upload files through Drive.
+`insert_image` uploads through Drive with `drive.file`. It does not use full `drive`.
 
 ### 2. Extend the existing OAuth client (do not create a new one)
 
 1. Open the OAuth client already used by `google-chat-mcp`.
 2. Add authorized redirect URI: `https://google-docs-mcp.ruvos.com/auth/callback`
-3. On the OAuth consent screen, add `https://www.googleapis.com/auth/documents`. Do not add Gmail, Calendar, full `drive`, or `drive.file` for this wave.
+3. On the OAuth consent screen, add `https://www.googleapis.com/auth/documents` and `https://www.googleapis.com/auth/drive.file`. Do not add Gmail, Calendar, or full `drive`.
 4. Keep using that client's `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (Secret Manager). Do not commit them. Do not put them in the Cursor plugin or in Chat. User tokens stay in this service's encrypted store.
 
 ### 3. Generate signing keys for this service only
@@ -171,7 +175,19 @@ curl -s https://google-docs-mcp.ruvos.com/health
 curl -s https://google-docs-mcp.ruvos.com/.well-known/oauth-authorization-server | jq .
 ```
 
-Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. Soft-prove a non-PHI sample Doc first; NFRHC waits on the BAA confirmation in the plugin README. Annie confirms the follow-up edit in the Doc UI. The prove-out artifact is that Doc.
+Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local PNG via `insert_image`; NFRHC waits on the BAA confirmation in the plugin README. Annie confirms the follow-up edit and the visible PNG in the Doc UI. The prove-out artifact is that Doc.
+
+Redeploy this Cloud Run service after the scope change so Connect requests `drive.file`. Sync the GitHub marketplace copy when the plugin README, tools, or scopes change. Both of those are Eng follow-ups.
+
+### Image limits
+
+| Limit | Value |
+|-------|--------|
+| Formats | PNG, JPEG, GIF |
+| Max decoded size | 5 MiB (Drive multipart upload) |
+| Max pixels | 25,000,000 |
+| Optional size | `width_pt` and `height_pt`, each at most 2000 points |
+| Input | `image_base64` or MCP-host `image_path`. Not a hosted URL |
 
 ## Environment variables
 

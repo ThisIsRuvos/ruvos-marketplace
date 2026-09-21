@@ -15,7 +15,7 @@ The deliverable is the Google Doc (URL + `documentId`). **Not** an HTML handoff,
 1. Open the plugin and click **Connect**.
 2. Cursor performs DCR against the Ruvos Authorization Server. There is **no Google client secret** to paste into Cursor.
 3. Sign in as a **Frans Workspace user** (fine for EA tooling) and approve the scopes below. The Doc must live in that Workspace, not in a personal Gmail account.
-4. Re-consent (disconnect and connect again) after a scope change.
+4. Re-consent after a scope change: disconnect **Ruvos Google Docs**, then Connect again and approve the new consent screen. Existing tokens do not pick up a newly added scope. Chat Connect is a separate consent and stays as it is.
 
 Tokens stay in the MCP connector vault (the server’s encrypted token store). Never paste them into Chat, issues, or logs.
 
@@ -34,10 +34,22 @@ Requested on the Ruvos Authorization Server (the existing Ruvos Google OAuth cli
 | `openid` | Subject on the user token (same as Google Chat) |
 | `https://www.googleapis.com/auth/userinfo.email` | User identity on the token |
 | `https://www.googleapis.com/auth/documents` | Create and edit in place: `documents.create`, `documents.get`, `documents.batchUpdate` |
+| `https://www.googleapis.com/auth/drive.file` | Upload an image this app creates, then insert it into the Doc. Not full Drive. |
 
-This Connect does **not** request Drive (`drive` or `drive.file`), Gmail, or Calendar. `documents.create` already creates the Doc, and edits go through `batchUpdate` on that Doc. There is no export and no re-upload.
+This Connect does **not** request full `drive`, Gmail, or Calendar. `documents.create` already creates the Doc, and text edits go through `batchUpdate` on that Doc. There is no export and no re-upload of HTML, Word, or markdown.
 
-`drive.file` (file create / parent only) is the scope to add later if a Doc must be placed in a specific Workspace folder. Do not add full `drive` for that. The shared Google OAuth client also serves Chat; those Chat scopes stay on the Chat Connect flow and are not requested here.
+`drive.file` is only for the inline-image helper. The caller passes image bytes (or a file on the MCP host). A hosted public image URL is not accepted. Do not add full `drive`. The shared Google OAuth client also serves Chat; those Chat scopes stay on the Chat Connect flow and are not requested here.
+
+### Re-consent after `drive.file`
+
+Tokens minted before this scope was added cannot upload images.
+
+1. In Cursor, disconnect **Ruvos Google Docs**.
+2. Connect again. Sign in as a Frans Workspace user.
+3. Approve the consent screen. It now includes `https://www.googleapis.com/auth/drive.file` plus the existing Docs scopes (`documents`, `openid`, `userinfo.email`) on the **same** Google OAuth client.
+4. Confirm an image insert on a non-PHI Doc (soft-prove below). Text tools keep working on that new token.
+
+Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth client's consent screen and enable `drive.googleapis.com` before users reconnect. Do not create a second Google client and do not add `https://www.googleapis.com/auth/drive`.
 
 ## Tools
 
@@ -46,8 +58,9 @@ This Connect does **not** request Drive (`drive` or `drive.file`), Gmail, or Cal
 | `create_doc` | Create a Google Doc. Optional `blocks` write the first body in the same call. Returns `documentId` and `https://docs.google.com/document/d/<id>/edit`. |
 | `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. |
 | `set_header_footer` | Set default and optional first-page header/footer text on an existing Doc. Optional `page_number` right-aligns that default segment. |
-| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `createHeader`, `createFooter`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. |
+| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `createHeader`, `createFooter`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `insertInlineImage` stays allowlisted. |
 | `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). |
+| `insert_image` | Upload PNG, JPEG, or GIF bytes with `drive.file`, then `insertInlineImage` on that `documentId`. Optional `index`, `width_pt`, and `height_pt`. |
 
 `blocks` is a list of objects:
 
@@ -65,7 +78,42 @@ Do not pass `type: html`, `docx`, `word`, or `markdown`. Those are rejected. Mar
 - `first_page` — text for page 1. This turns on different first-page header/footer for both the header and the footer
 - `page_number` — `true` right-aligns the default segment
 
-`get_doc` does not echo that header or footer back. Confirm them in the Doc UI.
+`get_doc` does not echo that header or footer back. Confirm them in the Doc UI. Headers and footers use the `documents` scope. They do not use `drive.file`.
+
+### `insert_image`
+
+Pass **one** of:
+
+- `image_base64` — standard base64, or a `data:image/png;base64,...` URL. This is the path for remote Connect: read the local file in the agent and send the bytes.
+- `image_path` — a `.png`, `.jpg`, `.jpeg`, or `.gif` file on the **MCP server**. Use this when `ruvos-google-docs-mcp` is running locally and the file is on that host. A remote Cloud Run server cannot see a path on your laptop.
+
+Optional:
+
+- `index` — UTF-16 body location. Omit it to insert at the end of the body (just before the final newline).
+- `width_pt` / `height_pt` — display size in points. Omit both to keep the image's native size. Each value must be greater than 0 and at most 2000.
+
+The helper does not take a hosted image URL.
+
+What happens:
+
+1. Bytes are checked (format, size, pixel count).
+2. They are uploaded with `drive.file` (multipart, no parent folder, not full `drive`).
+3. The staging file is shared as anyone-with-the-link so the Docs API can fetch it. The Docs API does not send the user's token when it fetches an image, and it does not accept raw bytes.
+4. `insertInlineImage` writes the image into the Doc. Docs stores its own copy.
+5. The staging Drive file is deleted. If delete fails, the tool response includes `stagingFileId` so you can remove it.
+
+That link share is brief and is an implementation detail of the Docs fetch. It is not a caller-supplied public URL. Do not use this path for PHI. If Workspace policy blocks anyone-with-the-link, the insert fails and the staging file is deleted when Drive still allows the delete.
+
+### Image limits
+
+| Limit | Value |
+|-------|--------|
+| Formats | PNG, JPEG, GIF |
+| Rejected | WebP, SVG, BMP, PDF, and anything else |
+| Max decoded size | 5 MiB (5,242,880 bytes), the Drive multipart upload cap this helper uses |
+| Max pixels | 25,000,000 (Docs API limit) |
+| Max `width_pt` / `height_pt` | 2000 points each |
+| Docs API ceiling | 50 MB, which this helper does not reach |
 
 ## Workspace BAA
 
@@ -130,7 +178,27 @@ If step 3 or the header in step 7 does not show up in the Doc UI, the soft-prove
 
 To set a different first page, pass `first_page` as well as `default` (non-PHI text only). Example: `"first_page": "Cover"` and `"default": "Ruvos — Confidential"`.
 
-### 2. NFRHC
+### 2. Non-PHI inline image (local PNG)
+
+Do this only after the `drive.file` re-consent above. The image must be a synthetic diagram with no patient data and no PHI.
+
+1. Start from the sample Doc in section 1, or `create_doc` with title `Docs MCP image sample (non-PHI)`.
+2. On that `documentId`, call `insert_image` with the local PNG as `image_base64` (remote Connect) or `image_path` (MCP running on the same machine as the file). Example arguments:
+
+```json
+{
+  "document_id": "<id from create_doc>",
+  "image_base64": "<base64 of the local PNG>",
+  "width_pt": 360
+}
+```
+
+3. Refresh the Doc in the browser. The PNG is visible inline.
+4. The tool result says the staging Drive file was deleted (`stagingFileDeleted: true`). If it instead returns `stagingFileId`, delete that file in Drive.
+
+A hosted URL is not a passing prove. Hand back the Doc URL only after the UI shows the image.
+
+### 3. NFRHC
 
 After James or Frans confirms the Workspace BAA covers Docs, repeat the same create / `replace_body` / follow-up edit with the NFRHC assessment in a Workspace Doc. Until that confirmation, leave NFRHC in the GitLab wiki or a non-PHI Drive folder.
 
