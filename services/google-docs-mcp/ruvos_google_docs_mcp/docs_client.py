@@ -1,12 +1,16 @@
 """User-scoped Google Docs API client (create, get, batchUpdate).
 
 Edits are applied in place on a Google Doc. This client does not upload HTML,
-Word/.docx, or markdown files.
+Word/.docx, or markdown files. Inline images are the exception: PNG, JPEG, or
+GIF bytes are uploaded with drive.file, inserted with insertInlineImage, and
+the staging Drive file is deleted. Callers do not pass a hosted image URL.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import secrets
 from typing import Any
 
 import httpx
@@ -39,7 +43,18 @@ from ruvos_google_docs_mcp.headers import (
 from ruvos_google_docs_mcp.config import (
     DOCS_API_URL,
     DOCUMENTS_SCOPE,
+    DRIVE_API_URL,
+    DRIVE_FILE_SCOPE,
+    DRIVE_UPLOAD_URL,
     MAX_BATCH_REQUESTS,
+)
+from ruvos_google_docs_mcp.images import (
+    PreparedImage,
+    build_insert_inline_image_request,
+    drive_inline_image_uri,
+    normalize_image_points,
+    prepare_image,
+    resolve_image_index,
 )
 
 _DOC_URL_RE = re.compile(
@@ -563,6 +578,207 @@ async def read_document_summary(
     return summary
 
 
+async def insert_inline_image(
+    access_token: str,
+    document_id: str,
+    *,
+    image_base64: str | None = None,
+    image_path: str | None = None,
+    index: int | None = None,
+    width_pt: float | None = None,
+    height_pt: float | None = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """Upload image bytes with drive.file, then insertInlineImage in place.
+
+    The staging Drive file is shared as anyone-with-the-link only for the Docs
+    fetch, then deleted. A caller-supplied hosted URL is not accepted.
+    """
+    image = prepare_image(image_base64=image_base64, image_path=image_path)
+    width = normalize_image_points("width_pt", width_pt)
+    height = normalize_image_points("height_pt", height_pt)
+    document = await get_document(access_token, document_id, timeout=timeout)
+    location = resolve_image_index(document, index)
+
+    file_id: str | None = None
+    inserted = False
+    error: Exception | None = None
+    result: dict[str, Any] = {}
+    try:
+        file_id = await _upload_drive_image(access_token, image, timeout=timeout)
+        await _share_drive_file_for_docs_fetch(access_token, file_id, timeout=timeout)
+        request = build_insert_inline_image_request(
+            uri=drive_inline_image_uri(file_id),
+            index=location,
+            width_pt=width,
+            height_pt=height,
+        )
+        result = await batch_update_document(
+            access_token,
+            document_id,
+            validate_batch_requests([request]),
+            timeout=timeout,
+        )
+        inserted = True
+    except Exception as exc:
+        error = exc
+
+    delete_error = await _delete_staging_drive_file(access_token, file_id, timeout=timeout)
+    if error is not None:
+        if delete_error and file_id:
+            message = (
+                f"{error} Staging Drive file {file_id} could not be removed "
+                f"({delete_error}). Delete that file in Drive."
+            )
+            if isinstance(error, BlockError):
+                raise BlockError(message) from error
+            status_code = error.status_code if isinstance(error, DocsApiError) else None
+            raise DocsApiError(message, status_code=status_code) from error
+        raise error
+
+    object_id = _inline_image_object_id(result)
+    payload: dict[str, Any] = {
+        "documentId": document_id,
+        "url": document_url(document_id),
+        "index": location,
+        "mimeType": image.mime_type,
+        "byteLength": len(image.content),
+        "widthPx": image.width_px,
+        "heightPx": image.height_px,
+        "objectId": object_id,
+        "stagingFileDeleted": delete_error is None,
+        "message": (
+            "Inserted the image in place. Bytes were uploaded with drive.file "
+            "and written with insertInlineImage. A hosted image URL was not used. "
+            "Refresh the Doc to see the image. " + IN_PLACE_NOTE
+        ),
+    }
+    if width is not None:
+        payload["widthPt"] = width
+    if height is not None:
+        payload["heightPt"] = height
+    if delete_error and file_id:
+        payload["stagingFileId"] = file_id
+        payload["warning"] = (
+            f"The image is in the Doc, but staging Drive file {file_id} is still "
+            f"in Drive ({delete_error}). Delete that file. It was briefly shared "
+            "so the Docs API could fetch it."
+        )
+    if not inserted:
+        raise DocsApiError("Image insert did not complete.")
+    return payload
+
+
+async def _upload_drive_image(
+    access_token: str,
+    image: PreparedImage,
+    *,
+    timeout: float,
+) -> str:
+    content, content_type = _drive_multipart_body(image)
+    payload = await _request(
+        "POST",
+        DRIVE_UPLOAD_URL,
+        access_token,
+        params={"uploadType": "multipart", "fields": "id"},
+        content=content,
+        content_type=content_type,
+        timeout=timeout,
+        api="drive",
+    )
+    file_id = payload.get("id")
+    if not isinstance(file_id, str) or not file_id:
+        raise DocsApiError("Drive upload did not return a file id.")
+    return file_id
+
+
+async def _share_drive_file_for_docs_fetch(
+    access_token: str,
+    file_id: str,
+    *,
+    timeout: float,
+) -> None:
+    """Let the Docs fetcher read the staging file. drive.file can share files it created."""
+    _require_drive_file_id(file_id)
+    await _request(
+        "POST",
+        f"{DRIVE_API_URL}/files/{file_id}/permissions",
+        access_token,
+        json_body={
+            "type": "anyone",
+            "role": "reader",
+            "allowFileDiscovery": False,
+        },
+        timeout=timeout,
+        api="drive",
+    )
+
+
+async def _delete_staging_drive_file(
+    access_token: str,
+    file_id: str | None,
+    *,
+    timeout: float,
+) -> str | None:
+    """Delete the staging upload. Return an error string instead of raising."""
+    if not file_id:
+        return None
+    try:
+        _require_drive_file_id(file_id)
+        await _request(
+            "DELETE",
+            f"{DRIVE_API_URL}/files/{file_id}",
+            access_token,
+            timeout=timeout,
+            api="drive",
+        )
+    except Exception as exc:
+        return str(exc)
+    return None
+
+
+def _require_drive_file_id(file_id: str) -> None:
+    if not isinstance(file_id, str) or not 10 <= len(file_id) <= 128:
+        raise BlockError("Drive file id is not usable.")
+    if not all(char.isalnum() or char in "-_" for char in file_id):
+        raise BlockError("Drive file id is not usable.")
+
+
+def _drive_multipart_body(image: PreparedImage) -> tuple[bytes, str]:
+    boundary = "ruvos" + secrets.token_hex(16)
+    metadata = {"name": image.filename, "mimeType": image.mime_type}
+    meta = json.dumps(metadata).encode("utf-8")
+    body = b"".join(
+        (
+            f"--{boundary}\r\n".encode(),
+            b"Content-Type: application/json; charset=UTF-8\r\n\r\n",
+            meta,
+            b"\r\n",
+            f"--{boundary}\r\n".encode(),
+            f"Content-Type: {image.mime_type}\r\n\r\n".encode(),
+            image.content,
+            f"\r\n--{boundary}--\r\n".encode(),
+        )
+    )
+    return body, f"multipart/related; boundary={boundary}"
+
+
+def _inline_image_object_id(result: dict[str, Any]) -> str | None:
+    replies = result.get("replies")
+    if not isinstance(replies, list) or not replies:
+        return None
+    first = replies[0]
+    if not isinstance(first, dict):
+        return None
+    inserted = first.get("insertInlineImage")
+    if not isinstance(inserted, dict):
+        return None
+    object_id = inserted.get("objectId")
+    if isinstance(object_id, str) and object_id:
+        return object_id
+    return None
+
+
 async def _request(
     method: str,
     url: str,
@@ -570,29 +786,45 @@ async def _request(
     *,
     json_body: dict[str, Any] | None = None,
     params: dict[str, str] | None = None,
+    content: bytes | None = None,
+    content_type: str | None = None,
     timeout: float = 30.0,
+    api: str = "docs",
 ) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {access_token}"}
+    if content_type:
+        headers["Content-Type"] = content_type
+    request_kwargs: dict[str, Any] = {
+        "headers": headers,
+        "json": json_body,
+        "params": params,
+    }
+    if content is not None:
+        request_kwargs["content"] = content
     async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.request(
-            method,
-            url,
-            headers=headers,
-            json=json_body,
-            params=params,
-        )
-    return _parse_response(response)
+        response = await client.request(method, url, **request_kwargs)
+    return _parse_response(response, api=api)
 
 
-def _parse_response(response: httpx.Response) -> dict[str, Any]:
+def _parse_response(response: httpx.Response, *, api: str = "docs") -> dict[str, Any]:
     if response.status_code == 401:
         raise DocsApiError(
-            "Google Docs authentication failed or token expired. "
+            "Google authentication failed or token expired. "
             "Reconnect Ruvos Google Docs in Cursor.",
             status_code=401,
         )
     if response.status_code == 403:
         detail = _extract_error_message(response)
+        if api == "drive":
+            raise DocsApiError(
+                "Google Drive refused the call (HTTP 403). "
+                "Disconnect and reconnect Ruvos Google Docs so consent includes "
+                f"{DRIVE_FILE_SCOPE}. Full drive scope is not used. "
+                "If the detail says sharing is blocked, Workspace must allow "
+                "anyone-with-the-link on files this app creates, for the short "
+                f"Docs fetch only. Detail: {detail}",
+                status_code=403,
+            )
         raise DocsApiError(
             "Google Docs refused the call (HTTP 403). "
             f"Disconnect and reconnect Ruvos Google Docs so consent includes "
@@ -600,14 +832,20 @@ def _parse_response(response: httpx.Response) -> dict[str, Any]:
             status_code=403,
         )
     if response.status_code == 404:
+        if api == "drive":
+            raise DocsApiError(
+                "Drive file not found or not visible under drive.file.",
+                status_code=404,
+            )
         raise DocsApiError(
             "Google Doc not found or not visible to this user.",
             status_code=404,
         )
     if response.status_code >= 400:
         detail = _extract_error_message(response)
+        label = "Drive API" if api == "drive" else "Docs API"
         raise DocsApiError(
-            f"Docs API error (HTTP {response.status_code}): {detail}",
+            f"{label} error (HTTP {response.status_code}): {detail}",
             status_code=response.status_code,
         )
     if not response.content:

@@ -14,7 +14,11 @@ from ruvos_google_docs_mcp.blocks import (
     utf16_len,
     validate_blocks,
 )
-from ruvos_google_docs_mcp.config import DOCUMENTS_SCOPE, OAUTH_SCOPES
+from ruvos_google_docs_mcp.config import (
+    DOCUMENTS_SCOPE,
+    DRIVE_FILE_SCOPE,
+    OAUTH_SCOPES,
+)
 from ruvos_google_docs_mcp.docs_client import (
     DocsApiError,
     normalize_document_id,
@@ -25,7 +29,9 @@ from ruvos_google_docs_mcp.tools import (
     BATCH_UPDATE_DOC_DESCRIPTION,
     CREATE_DOC_DESCRIPTION,
     GET_DOC_DESCRIPTION,
+    INSERT_IMAGE_DESCRIPTION,
     REPLACE_BODY_DESCRIPTION,
+    SET_HEADER_FOOTER_DESCRIPTION,
 )
 
 
@@ -44,16 +50,20 @@ NFRHC_BLOCKS = [
 ]
 
 
-def test_oauth_scopes_are_documents_only() -> None:
+def test_oauth_scopes_are_documents_plus_drive_file() -> None:
     assert OAUTH_SCOPES == (
         "openid",
         "https://www.googleapis.com/auth/userinfo.email",
         DOCUMENTS_SCOPE,
+        DRIVE_FILE_SCOPE,
     )
-    joined = " ".join(OAUTH_SCOPES)
-    assert "drive" not in joined
-    assert "gmail" not in joined
-    assert "calendar" not in joined
+    forbidden = {
+        "https://www.googleapis.com/auth/drive",
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/calendar",
+    }
+    assert forbidden.isdisjoint(OAUTH_SCOPES)
 
 
 def test_tool_descriptions_ban_word_html_and_markdown_handoff() -> None:
@@ -62,6 +72,8 @@ def test_tool_descriptions_ban_word_html_and_markdown_handoff() -> None:
         GET_DOC_DESCRIPTION,
         REPLACE_BODY_DESCRIPTION,
         BATCH_UPDATE_DOC_DESCRIPTION,
+        INSERT_IMAGE_DESCRIPTION,
+        SET_HEADER_FOOTER_DESCRIPTION,
     ):
         lowered = description.lower()
         assert "in place" in lowered

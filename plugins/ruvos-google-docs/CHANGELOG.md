@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- `insert_image` uploads PNG, JPEG, or GIF bytes with `drive.file` and inserts them in place (`insertInlineImage`). A hosted image URL is not accepted. Full `drive` is not requested.
+- OAuth scope `https://www.googleapis.com/auth/drive.file` is requested with the existing Docs scopes on the same Google OAuth client. Disconnect and reconnect Ruvos Google Docs so consent includes it.
+- Limits: 5 MiB, 25 megapixels, optional size in points. The staging Drive file is deleted after the Doc stores its copy.
+
 ## 0.1.1
 
 - `set_header_footer`: default and first-page header/footer text on an existing Doc. Optional `page_number` right-aligns the default segment. A live page-number field is kept when the Doc already has one; the Docs API cannot insert a new AutoText `PAGE_NUMBER`.
