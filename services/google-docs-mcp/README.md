@@ -23,19 +23,19 @@ Docs scopes are **not** added to the Chat Connect consent. `https://www.googleap
 |------|----------|-------------|
 | `create_doc` | `documents.create`, then `batchUpdate` if `blocks` is set | Create a Doc; return `documentId` + URL |
 | `get_doc` | `documents.get` | Title, URL, plain text, body outline. Headers and footers are omitted |
-| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, one table of contents, optional text color and highlight |
-| `insert_toc` | `documents.batchUpdate` (`insertTableOfContents`) | One TOC on a Doc that already has H1–H3. Omit `index` to insert at the start of the body |
+| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, optional text color and highlight. `{type: toc}` fails closed |
+| `insert_toc` | none | Fails closed. The Docs API cannot insert a native table of contents |
 | `set_header_footer` | `documents.batchUpdate` | Default vs first-page header/footer text, optional page-number slot |
 | `batch_update_doc` | `documents.batchUpdate` | Raw allowed requests on the same `documentId` (follow-up edit) |
 | `insert_image` | Drive `files.create` (`drive.file`) then `insertInlineImage` | PNG, JPEG, or GIF bytes into the Doc. Optional index and point size |
 
 Tables are inserted in their own `batchUpdate`, then cell text is written from a fresh `documents.get`. The Docs API shifts cell indexes if you write them in the same batch as `insertTable`.
 
-`get_doc` requests `body` and `lists` only. `outlineScope` is `body`. Header and footer segments are not part of the outline or the plain text. A table of contents in the body is an outline block `{type: "toc", entries: [...]}`. Confirm those entries in the Doc UI.
+`get_doc` requests `body` and `lists` only. `outlineScope` is `body`. Header and footer segments are not part of the outline or the plain text. A table of contents already in the body (added with Doc UI Insert → Table of contents) is an outline block `{type: "toc", entries: [...]}`. That read does not create the TOC. Confirm those entries in the Doc UI.
 
 `set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. Headers and footers use the `documents` scope only.
 
-`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `insertTableOfContents`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertTableOfContents` is the table-of-contents key. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertTableOfContents` is rejected: the Docs API returns HTTP 400 for that unknown name. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
 
 ### Text color
 
@@ -53,17 +53,13 @@ OAuth scopes are unchanged. Text color uses `documents` only.
 
 ### Table of contents
 
-`create_doc` and `replace_body` take one `{"type": "toc"}` block. It has no text, items, or rows. `insertTableOfContents` builds the entries from heading styles already in the Doc.
+The Google Docs API cannot insert a native TOC. `documents.batchUpdate` rejects `insertTableOfContents` with HTTP 400 (`Unknown name "insertTableOfContents"`). That field is not in `ALLOWED_BATCH_REQUESTS`.
 
-The compiler writes the other blocks first, then inserts the TOC at the index where the `toc` block sat. Headings that appear after `toc` in the block list are in the Doc before the TOC request runs, so they are included. One `toc` per call.
+`{"type": "toc"}` (and `table_of_contents`) fails in `validate_blocks` before `documents.get` or `batchUpdate`. `insert_toc` raises the same error and does not call the Docs API. `batch_update_doc` rejects a raw `insertTableOfContents` request with the same message: use Doc UI **Insert → Table of contents** after headings are written via MCP.
 
-`insert_toc` is the same request on a Doc that already has H1–H3. Omit `index` to insert at the start of the body (UTF-16 index 1). Pass `index` only to place it later in the body, inside a paragraph and not inside a table. A second TOC is refused. `replace_body` with a `toc` block rebuilds the body, including one TOC. `mode=replace` deletes the previous body, TOC included, then writes the new blocks.
+There is no synthetic TOC and no Apps Script. No new OAuth scope. No Drive call. No re-consent.
 
-No new OAuth scope. No Drive call. No re-consent. The `documents` scope already covers `documents.batchUpdate`.
-
-`get_doc` returns the entry lines. It does not prove the Doc UI. Refresh the Doc and confirm the TOC lists the headings.
-
-The request body is `{"insertTableOfContents": {"location": {"index": <utf16>}}}`. There is no `segmentId` and no list of entries. Soft-prove steps are in the plugin README. A Docs API 400 that names `insertTableOfContents` as an unknown field means the insert did not run.
+`get_doc` can list entries when a TOC element is already in the body. MCP did not put it there. Soft-prove steps are in the plugin README: headings via MCP, TOC via the Doc UI.
 
 `insert_image` does not take a hosted URL. It uploads the bytes with Drive multipart (`uploadType=multipart`, 5 MiB cap), shares that staging file as anyone-with-the-link for the Docs fetch, calls `insertInlineImage`, then deletes the staging file in a `finally` path even when the insert fails. The Docs API fetches the image URI without the user token and will not accept raw bytes, so the short-lived link is required. That URL is redacted from logs. Full `drive` is not used. If Workspace policy blocks anyone-with-the-link, the insert fails closed and the staging file is still deleted when Drive allows it. Non-PHI images only until the Workspace BAA covers Docs. NFRHC and other PHI-adjacent images use the same BAA gate as Doc text.
 

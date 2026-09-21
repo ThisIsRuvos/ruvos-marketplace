@@ -7,7 +7,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 
-from ruvos_google_docs_mcp.blocks import BlockError, document_url
+from ruvos_google_docs_mcp.blocks import NATIVE_TOC_ERROR, BlockError, document_url
 from ruvos_google_docs_mcp.config import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_PIXELS,
@@ -37,8 +37,9 @@ CREATE_DOC_DESCRIPTION = (
     "Create a blank Google Doc owned by the authenticated user and return its "
     "documentId and docs.google.com URL. Optionally write the initial body in the "
     "same call by passing structured blocks (heading H1–H3, paragraph, bullets, "
-    "numbered, table, toc). A toc block inserts one table of contents with "
-    "insertTableOfContents after the headings in that call are written. "
+    "numbered, table). A toc block is rejected: the Google Docs API cannot "
+    "insert a native TOC. Write the headings, then use Doc UI "
+    "Insert → Table of contents. "
     "Optional color (foreground) and backgroundColor or highlight "
     "(character highlight) on a heading, paragraph, list item, or table cell, plus "
     "spans: [{text, backgroundColor}] to highlight one phrase. Colors are #RRGGBB "
@@ -49,9 +50,10 @@ CREATE_DOC_DESCRIPTION = (
 
 GET_DOC_DESCRIPTION = (
     "Read a Google Doc by documentId or docs.google.com URL. Returns the title, "
-    "URL, plain text, and an outline of headings, paragraphs, lists, tables, and "
-    "a table of contents when one is in the body (type toc, entries are the "
-    "heading lines). The outline is the document body only. Headers and footers "
+    "URL, plain text, and an outline of headings, paragraphs, lists, and tables. "
+    "If a table of contents was added in the Doc UI, the outline includes "
+    "{type: toc, entries: [...]} from that element. This tool does not insert one. "
+    "The outline is the document body only. Headers and footers "
     "are omitted. "
     "Plain text does not include text color; confirm color in the Doc UI. "
     "Use this before a follow-up edit on the same documentId. "
@@ -63,17 +65,16 @@ REPLACE_BODY_DESCRIPTION = (
     "{type: heading, level: 1|2|3, text, color?, backgroundColor?, spans?}, "
     "{type: paragraph, text, color?, backgroundColor?, spans?}, "
     "{type: bullets|numbered, items: [text or {text, color?, backgroundColor?, spans?}]}, "
-    "{type: table, header: true, rows: [[cell or {text, color?, backgroundColor?}, ...], ...]}, or "
-    "{type: toc}. toc takes no text. Headings in the same call are written first, "
-    "then insertTableOfContents builds the entries from H1–H3. One toc per call. "
+    "{type: table, header: true, rows: [[cell or {text, color?, backgroundColor?}, ...], ...]}. "
+    "{type: toc} fails closed. The Google Docs API cannot insert a native TOC. "
+    "Write headings here, then use Doc UI Insert → Table of contents. "
     "color is foreground. backgroundColor (alias highlight) is a character highlight, "
     "not paragraph shading. Pass #RGB, #RRGGBB, or RGB floats from 0 to 1 "
     "(Docs rgbColor). spans is a list of {text, color?, backgroundColor?} and styles "
     "the first matching phrase; the compiler writes updateTextStyle UTF-16 indexes, "
     "so callers do not hand-write ranges. Named colors are not accepted. "
     "mode=replace clears the existing body first; mode=append inserts at the end. "
-    "Headings, lists, tables, text color, and the table of contents are written "
-    "with documents.batchUpdate. "
+    "Headings, lists, tables, and text color are written with documents.batchUpdate. "
     "A second call on the same documentId is how a follow-up edit sticks. "
     + _HANDOFF_BAN
 )
@@ -95,30 +96,24 @@ INSERT_IMAGE_DESCRIPTION = (
 BATCH_UPDATE_DOC_DESCRIPTION = (
     "Apply raw Google Docs documents.batchUpdate requests to an existing documentId "
     "in place (insertText, updateTextStyle, updateParagraphStyle, createParagraphBullets, "
-    "insertTable, insertTableOfContents, replaceAllText, createHeader, createFooter, "
-    "and other allowed edits). "
+    "insertTable, replaceAllText, createHeader, createFooter, and other allowed edits). "
+    "insertTableOfContents is rejected: the Google Docs API cannot insert a native TOC. "
+    "Write headings with create_doc or replace_body, then use Doc UI "
+    "Insert → Table of contents. "
     "updateTextStyle is allowlisted. foregroundColor and backgroundColor use rgbColor "
     "floats from 0 to 1, not 0–255. Range indexes are UTF-16 code units and endIndex "
     "is exclusive. insertText and updateParagraphStyle may target a header or footer "
     "segmentId. Prefer create_doc or replace_body blocks for color, including a phrase "
     "span, so you do not compute indexes. Use this for a surgical follow-up edit after "
     "create_doc, replace_body, or set_header_footer — for example replaceAllText — and "
-    "then refresh the Doc. insertTableOfContents is allowlisted. Prefer a toc block "
-    "or insert_toc so you do not hand-write the index. Returns the Docs API replies "
-    "plus the document URL. "
+    "then refresh the Doc. Returns the Docs API replies plus the document URL. "
     + _HANDOFF_BAN
 )
 
 INSERT_TOC_DESCRIPTION = (
-    "Insert one table of contents into an existing Google Doc with "
-    "insertTableOfContents. Headings (H1–H3) must already be in the Doc. The TOC "
-    "lists those heading styles. Omit index to insert at the start of the body "
-    "(UTF-16 index 1) so you do not hand-write an index. Pass index only to place "
-    "the TOC later in the body, still inside a paragraph and not inside a table. "
-    "One TOC per Doc. A second call is refused; replace_body with a toc block "
-    "rebuilds the body. No new OAuth scope. No Drive call. Refresh the Doc and "
-    "confirm the headings appear in the TOC. get_doc's outline includes "
-    '{type: "toc", entries: [...]} when the body has one. '
+    "Fail closed. " + NATIVE_TOC_ERROR + " "
+    "insert_toc does not call documents.batchUpdate. "
+    "There is no synthetic table of contents and no Apps Script. "
     + _HANDOFF_BAN
 )
 
@@ -267,9 +262,10 @@ def register_tools(mcp: FastMCP) -> None:
         index: int | None = None,
     ) -> dict[str, Any]:
         access_token, _user = _require_user_token()
+        normalize_document_id(document_id)
         return await insert_table_of_contents(
             access_token,
-            normalize_document_id(document_id),
+            document_id,
             index,
         )
 
