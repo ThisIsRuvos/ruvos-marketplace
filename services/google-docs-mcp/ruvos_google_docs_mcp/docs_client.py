@@ -19,15 +19,21 @@ from ruvos_google_docs_mcp.auth import redact_sensitive_text
 from ruvos_google_docs_mcp.blocks import (
     BlockError,
     body_end_index,
+    body_has_heading,
     build_cell_fill_requests,
     compile_text_run,
     delete_body_request,
     document_url,
     find_table_element,
+    find_toc_element,
     insert_table_request,
+    insert_toc_request,
+    resolve_toc_index,
     segment_blocks,
     summarize_document,
     table_start_indexes,
+    toc_result,
+    toc_start_indexes,
     validate_blocks,
 )
 from ruvos_google_docs_mcp.headers import (
@@ -93,6 +99,7 @@ ALLOWED_BATCH_REQUESTS = frozenset(
         "updateDocumentStyle",
         "insertPageBreak",
         "insertSectionBreak",
+        "insertTableOfContents",
         "insertInlineImage",
         "createHeader",
         "createFooter",
@@ -153,8 +160,9 @@ def validate_batch_requests(requests: Any) -> list[dict[str, Any]]:
             raise BlockError(
                 f"requests[{index}] uses unsupported request '{key}'. "
                 "Only Google Docs documents.batchUpdate edits are accepted "
-                "(insertText, updateParagraphStyle, insertTable, createHeader, "
-                "createFooter, ...), including insertText and updateParagraphStyle "
+                "(insertText, updateParagraphStyle, insertTable, insertTableOfContents, "
+                "createHeader, createFooter, ...), including insertText and "
+                "updateParagraphStyle "
                 "on a header or footer segmentId. "
                 "Do not upload HTML, Word/.docx, or markdown."
             )
@@ -235,6 +243,11 @@ async def apply_structured_body(
     Tables are inserted in their own batchUpdate, then filled from a fresh
     documents.get, because the Docs API will not honor cell insert indexes in
     the same batch as insertTable.
+
+    A ``toc`` block is not inserted at its place in the list. Headings and
+    other blocks are written first, then one ``insertTableOfContents`` runs
+    at the index where the TOC belongs. Entries come from H1–H3 styles already
+    in the Doc. The request uses the ``documents`` scope only.
     """
     if isinstance(mode, str):
         mode = mode.strip().lower()
@@ -251,8 +264,19 @@ async def apply_structured_body(
     # Used to tell the table we just inserted from a pre-existing one when
     # Docs places the new table at a shifted index.
     prior_table_starts = table_start_indexes(document)
+    # Index where the single TOC should land, measured after the blocks that
+    # precede it and before insertTableOfContents shifts later content.
+    toc_at: int | None = None
 
     for kind, payload in segment_blocks(normalized):
+        if kind == "toc":
+            if toc_at is not None:
+                raise BlockError(
+                    "blocks may include only one table of contents. "
+                    "Pass a single toc block."
+                )
+            toc_at = cursor
+            continue
         if kind == "text":
             text_requests, inserted = compile_text_run(payload, insert_at=cursor)
             batch: list[dict[str, Any]] = []
@@ -311,16 +335,120 @@ async def apply_structured_body(
         cursor = int(table_element["endIndex"])
         prior_table_starts = table_start_indexes(document)
 
-    if pending_delete is not None:
+    if pending_delete is not None and toc_at is None:
         await batch_update_document(
             access_token, document_id, [pending_delete], timeout=timeout
         )
 
+    if toc_at is not None:
+        await _insert_toc_after_content(
+            access_token,
+            document_id,
+            toc_at,
+            pending_delete=pending_delete,
+            timeout=timeout,
+        )
+
     updated = await get_document(access_token, document_id, timeout=timeout)
     summary = summarize_document(updated)
+    if toc_at is not None:
+        element = find_toc_element(updated, toc_at, prior_toc_starts=[])
+        summary["tableOfContents"] = _toc_summary(element)
     summary["mode"] = mode
     summary["message"] = IN_PLACE_NOTE
     return summary
+
+
+_TOC_REPLACE_NEEDS_HEADING = (
+    "replace clears the body before the table of contents is inserted. "
+    "Include at least one heading (H1–H3) in this call so the TOC has entries."
+)
+_TOC_NEEDS_HEADING = (
+    "A table of contents needs heading styles (H1–H3) in the Doc before it is "
+    "inserted. Add a heading in this call, or write the headings and then call insert_toc."
+)
+_TOC_EXISTS = (
+    "This Doc already has a table of contents. "
+    "replace_body with a toc block rebuilds the body, including one TOC. "
+    "A second TOC is not inserted."
+)
+
+
+async def _insert_toc_after_content(
+    access_token: str,
+    document_id: str,
+    toc_at: int,
+    *,
+    pending_delete: dict[str, Any] | None,
+    timeout: float,
+) -> None:
+    """Insert the TOC once headings from this call are in the Doc.
+
+    ``pending_delete`` is still set only when the call was a replace and no
+    other block wrote the body. Deleting first would drop the headings the
+    TOC needs, so that shape is refused.
+    """
+    if pending_delete is not None:
+        raise BlockError(_TOC_REPLACE_NEEDS_HEADING)
+
+    document = await get_document(access_token, document_id, timeout=timeout)
+    if toc_start_indexes(document):
+        raise BlockError(_TOC_EXISTS)
+    if not body_has_heading(document):
+        raise BlockError(_TOC_NEEDS_HEADING)
+    await batch_update_document(
+        access_token,
+        document_id,
+        validate_batch_requests([insert_toc_request(toc_at)]),
+        timeout=timeout,
+    )
+
+
+async def insert_table_of_contents(
+    access_token: str,
+    document_id: str,
+    index: int | None = None,
+    *,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Insert one TOC at ``index`` (default: start of the body).
+
+    Headings must already be in the Doc. ``insertTableOfContents`` builds the
+    entries from those styles. No new OAuth scope and no Drive call.
+    """
+    document = await get_document(access_token, document_id, timeout=timeout)
+    if toc_start_indexes(document):
+        raise BlockError(_TOC_EXISTS)
+    if not body_has_heading(document):
+        raise BlockError(_TOC_NEEDS_HEADING)
+    location = resolve_toc_index(document, index)
+    await batch_update_document(
+        access_token,
+        document_id,
+        validate_batch_requests([insert_toc_request(location)]),
+        timeout=timeout,
+    )
+    updated = await get_document(access_token, document_id, timeout=timeout)
+    element = find_toc_element(updated, location, prior_toc_starts=[])
+    summary = summarize_document(updated)
+    summary["tableOfContents"] = _toc_summary(element)
+    summary["message"] = (
+        "Inserted a table of contents with insertTableOfContents. "
+        "Entries come from heading styles (H1–H3) already in the Doc. "
+        "Refresh the Doc and confirm those headings appear in the TOC. "
+        + IN_PLACE_NOTE
+    )
+    return summary
+
+
+def _toc_summary(element: dict[str, Any]) -> dict[str, Any]:
+    result = toc_result(element)
+    if not result["entries"]:
+        result["warning"] = (
+            "The table of contents is in the Doc but documents.get returned no "
+            "entry text. Confirm the headings in the Doc UI."
+        )
+    return result
 
 
 async def apply_header_footer(

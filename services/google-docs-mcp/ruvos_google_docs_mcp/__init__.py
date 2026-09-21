@@ -1,3 +1,3 @@
 """Ruvos Google Docs MCP — OAuth middle layer for in-place Docs API edits."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
