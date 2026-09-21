@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- `create_doc` and `replace_body` accept optional `color` (foreground) and `backgroundColor` or `highlight` (character highlight) on headings, paragraphs, list items, and table cells. `spans` highlight one phrase inside a heading, paragraph, or list item. The compiler emits `updateTextStyle` with `rgbColor` floats from 0 to 1. Callers do not hand-write UTF-16 indexes.
+- `updateTextStyle` was already allowlisted (header bold). No new batch key. No OAuth scope change. No re-consent.
+
 ## 0.2.0
 
 - `insert_image` uploads PNG, JPEG, or GIF bytes with `drive.file` and inserts them in place (`insertInlineImage`). A hosted image URL is not accepted. Full `drive` is not requested.

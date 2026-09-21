@@ -1,6 +1,6 @@
 [project]
 name = "ruvos-google-docs-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Ruvos middle-layer MCP server for in-place Google Docs edits with Cursor OAuth proxy"
 readme = "README.md"
 requires-python = ">=3.11"

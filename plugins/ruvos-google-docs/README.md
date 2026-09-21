@@ -56,9 +56,9 @@ Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth clie
 | Tool | What it does |
 |------|----------------|
 | `create_doc` | Create a Google Doc. Optional `blocks` write the first body in the same call. Returns `documentId` and `https://docs.google.com/document/d/<id>/edit`. |
-| `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. |
+| `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. Optional text color and highlight. |
 | `set_header_footer` | Set default and optional first-page header/footer text on an existing Doc. Optional `page_number` right-aligns that default segment. |
-| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `createHeader`, `createFooter`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `insertInlineImage` stays allowlisted. |
+| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `updateTextStyle`, `createHeader`, `createFooter`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `updateTextStyle` and `insertInlineImage` stay allowlisted. |
 | `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). |
 | `insert_image` | Upload PNG, JPEG, or GIF bytes with `drive.file`, then `insertInlineImage` on that `documentId`. Optional `index`, `width_pt`, and `height_pt`. |
 
@@ -69,6 +69,20 @@ Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth clie
 - `{"type": "bullets", "items": ["...", "..."]}` (alias `bullet_list`)
 - `{"type": "numbered", "items": ["...", "..."]}` (alias `numbered_list`)
 - `{"type": "table", "header": true, "rows": [["H1", "H2"], ["a", "b"]]}`
+
+Optional on a heading, paragraph, list item, or table cell:
+
+- `color` — foreground text
+- `backgroundColor` — character highlight (`highlight` is the same field; pass one of them)
+- `spans` — `[{"text": "this phrase", "backgroundColor": "#FFF3B0"}]` on a heading, paragraph, or list item. The first match is styled. Table cells do not take `spans`.
+
+A list item or table cell can be a string, or `{"text": "...", "color": "...", "backgroundColor": "..."}`.
+
+Color values are `#RGB`, `#RRGGBB`, or RGB floats from 0 to 1 (`[red, green, blue]` or `{"red": 0.0, "green": 0.0, "blue": 0.0}`). Docs `rgbColor` uses that 0–1 range, not 0–255. Hex is converted as `channel / 255`. Named colors such as `navy` are rejected. There is no brand palette.
+
+The compiler emits `updateTextStyle`. You do not hand-write indexes for `create_doc` or `replace_body`. When you call `batch_update_doc` with a raw `updateTextStyle`, `startIndex` and `endIndex` are UTF-16 code units and `endIndex` is exclusive. `fields` is `foregroundColor`, `backgroundColor`, or both.
+
+`get_doc` returns the words. It does not return colors. Confirm color in the Doc UI.
 
 Do not pass `type: html`, `docx`, `word`, or `markdown`. Those are rejected. Markdown characters inside a paragraph are stored as literal text; they are not a file upload and they are not rendered as a Doc export.
 
@@ -177,6 +191,42 @@ Prove on a **non-PHI sample Doc first**. NFRHC comes only after the BAA check ab
 If step 3 or the header in step 7 does not show up in the Doc UI, the soft-prove failed. Hand back the Doc URL only after the UI shows the body writes and the header text.
 
 To set a different first page, pass `first_page` as well as `default` (non-PHI text only). Example: `"first_page": "Cover"` and `"default": "Ruvos — Confidential"`.
+
+### 1b. Non-PHI text color
+
+Use a synthetic Doc. No patient data and no PHI. `get_doc` returns the words. Confirm color in the Doc UI.
+
+1. `create_doc` with title `Docs MCP color sample (non-PHI)`.
+2. `replace_body` on that `documentId`:
+
+```json
+[
+  {
+    "type": "heading",
+    "level": 1,
+    "text": "Docs MCP color sample",
+    "color": "#122949"
+  },
+  {
+    "type": "paragraph",
+    "text": "Synthetic note. This phrase is highlighted. No patient data.",
+    "color": "#000000",
+    "spans": [
+      {
+        "text": "This phrase is highlighted",
+        "backgroundColor": "#FFF3B0"
+      }
+    ]
+  }
+]
+```
+
+3. Refresh the Doc. The heading is navy (`#122949`). The body is black. The yellow highlight covers `This phrase is highlighted` and stops at the end of that phrase.
+4. `get_doc` on the same id returns that text. It does not return `foregroundColor` or `backgroundColor`.
+
+`#122949` is the sample navy. It is not a palette: any `#RRGGBB` or 0–1 RGB is valid. That hex converts to `{"red": 0.07058823529411765, "green": 0.1607843137254902, "blue": 0.28627450980392155}`.
+
+If the heading, the black body, or the single highlighted phrase is missing in the Doc UI, the color soft-prove failed.
 
 ### 2. Non-PHI inline image (local PNG)
 

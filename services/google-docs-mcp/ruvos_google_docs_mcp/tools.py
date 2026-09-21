@@ -36,7 +36,11 @@ CREATE_DOC_DESCRIPTION = (
     "Create a blank Google Doc owned by the authenticated user and return its "
     "documentId and docs.google.com URL. Optionally write the initial body in the "
     "same call by passing structured blocks (heading H1–H3, paragraph, bullets, "
-    "numbered, table). "
+    "numbered, table). Optional color (foreground) and backgroundColor or highlight "
+    "(character highlight) on a heading, paragraph, list item, or table cell, plus "
+    "spans: [{text, backgroundColor}] to highlight one phrase. Colors are #RRGGBB "
+    "or RGB floats from 0 to 1. The compiler emits updateTextStyle; Docs indexes "
+    "are UTF-16 code units. Callers do not hand-write those indexes. "
     + _HANDOFF_BAN
 )
 
@@ -44,17 +48,24 @@ GET_DOC_DESCRIPTION = (
     "Read a Google Doc by documentId or docs.google.com URL. Returns the title, "
     "URL, plain text, and an outline of headings, paragraphs, lists, and tables. "
     "The outline is the document body only. Headers and footers are omitted. "
+    "Plain text does not include text color; confirm color in the Doc UI. "
     "Use this before a follow-up edit on the same documentId. "
     + _HANDOFF_BAN
 )
 
 REPLACE_BODY_DESCRIPTION = (
     "Replace or append a Google Doc body in place. blocks is a list of "
-    "{type: heading, level: 1|2|3, text}, {type: paragraph, text}, "
-    "{type: bullets|numbered, items: [text]}, or "
-    "{type: table, header: true, rows: [[cell, ...], ...]}. "
+    "{type: heading, level: 1|2|3, text, color?, backgroundColor?, spans?}, "
+    "{type: paragraph, text, color?, backgroundColor?, spans?}, "
+    "{type: bullets|numbered, items: [text or {text, color?, backgroundColor?, spans?}]}, or "
+    "{type: table, header: true, rows: [[cell or {text, color?, backgroundColor?}, ...], ...]}. "
+    "color is foreground. backgroundColor (alias highlight) is a character highlight, "
+    "not paragraph shading. Pass #RGB, #RRGGBB, or RGB floats from 0 to 1 "
+    "(Docs rgbColor). spans is a list of {text, color?, backgroundColor?} and styles "
+    "the first matching phrase; the compiler writes updateTextStyle UTF-16 indexes, "
+    "so callers do not hand-write ranges. Named colors are not accepted. "
     "mode=replace clears the existing body first; mode=append inserts at the end. "
-    "Headings, lists, and tables are written with documents.batchUpdate. "
+    "Headings, lists, tables, and text color are written with documents.batchUpdate. "
     "A second call on the same documentId is how a follow-up edit sticks. "
     + _HANDOFF_BAN
 )
@@ -75,12 +86,15 @@ INSERT_IMAGE_DESCRIPTION = (
 
 BATCH_UPDATE_DOC_DESCRIPTION = (
     "Apply raw Google Docs documents.batchUpdate requests to an existing documentId "
-    "in place (insertText, updateParagraphStyle, createParagraphBullets, insertTable, "
-    "replaceAllText, createHeader, createFooter, and other allowed edits). "
-    "insertText and updateParagraphStyle may target a header or footer segmentId. "
-    "Use this for a surgical follow-up edit after create_doc, replace_body, or "
-    "set_header_footer — for example replaceAllText — and then refresh the Doc. "
-    "Returns the Docs API replies plus the document URL. "
+    "in place (insertText, updateTextStyle, updateParagraphStyle, createParagraphBullets, "
+    "insertTable, replaceAllText, createHeader, createFooter, and other allowed edits). "
+    "updateTextStyle is allowlisted. foregroundColor and backgroundColor use rgbColor "
+    "floats from 0 to 1, not 0–255. Range indexes are UTF-16 code units and endIndex "
+    "is exclusive. insertText and updateParagraphStyle may target a header or footer "
+    "segmentId. Prefer create_doc or replace_body blocks for color, including a phrase "
+    "span, so you do not compute indexes. Use this for a surgical follow-up edit after "
+    "create_doc, replace_body, or set_header_footer — for example replaceAllText — and "
+    "then refresh the Doc. Returns the Docs API replies plus the document URL. "
     + _HANDOFF_BAN
 )
 

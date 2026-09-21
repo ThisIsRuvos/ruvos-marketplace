@@ -66,7 +66,10 @@ _DOC_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 
 # Body edits, plus header/footer creation. insertText, deleteContentRange, and
 # updateParagraphStyle stay allowed when their range uses a header or footer
-# segmentId. Unknown keys are rejected so this cannot become a file-upload proxy.
+# segmentId. updateTextStyle is the foreground and character-highlight path
+# (rgbColor floats 0–1). Structured blocks compile to that key; it was already
+# allowlisted for header bold. Unknown keys are rejected so this cannot become
+# a file-upload proxy.
 ALLOWED_BATCH_REQUESTS = frozenset(
     {
         "insertText",

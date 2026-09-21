@@ -2,6 +2,10 @@
 
 The deliverable is always a Google Doc edited in place. Callers pass headings,
 paragraphs, lists, and tables — not HTML, Word, or a markdown file upload.
+
+Optional ``color`` (foreground) and ``backgroundColor`` / ``highlight`` compile
+to ``updateTextStyle`` RGB. Phrase ``spans`` are matched in the block text;
+the compiler computes UTF-16 indexes.
 """
 
 from __future__ import annotations
@@ -13,6 +17,10 @@ from ruvos_google_docs_mcp.config import (
     MAX_TABLE_COLS,
     MAX_TABLE_ROWS,
     MAX_TEXT_CHARS,
+)
+from ruvos_google_docs_mcp.text_style import (
+    TextStyleError,
+    update_text_style_request,
 )
 
 HEADING_STYLES = {
@@ -86,38 +94,57 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
             )
         if key == "table":
             table = _normalize_table(raw, index)
-            total_chars += sum(utf16_len(cell) for row in table["rows"] for cell in row)
+            total_chars += sum(
+                utf16_len(_plain_text(cell)) for row in table["rows"] for cell in row
+            )
             normalized.append(table)
             continue
 
         if canonical == "heading":
             level = _heading_level(raw.get("level", raw.get("headingLevel")), index)
-            text = _require_text(raw.get("text"), index, allow_empty=False)
-            total_chars += utf16_len(text)
-            normalized.append({"type": "heading", "level": level, "text": text})
+            styled = _normalize_styled(
+                raw,
+                label=f"blocks[{index}]",
+                allow_empty=False,
+                allow_spans=True,
+            )
+            total_chars += utf16_len(styled["text"])
+            normalized.append({"type": "heading", "level": level, **styled})
         elif canonical == "paragraph":
-            text = _require_text(raw.get("text"), index, allow_empty=True)
-            total_chars += utf16_len(text)
-            normalized.append({"type": "paragraph", "text": text})
+            styled = _normalize_styled(
+                raw,
+                label=f"blocks[{index}]",
+                allow_empty=True,
+                allow_spans=True,
+            )
+            total_chars += utf16_len(styled["text"])
+            normalized.append({"type": "paragraph", **styled})
         else:
             items = raw.get("items")
             if not isinstance(items, list) or not items:
                 raise BlockError(f"blocks[{index}].items must be a non-empty list.")
-            cleaned: list[str] = []
+            cleaned: list[str | dict[str, Any]] = []
             for item_index, item in enumerate(items):
-                text = _require_text(
-                    item,
-                    index,
-                    allow_empty=False,
-                    label=f"blocks[{index}].items[{item_index}]",
-                )
+                label = f"blocks[{index}].items[{item_index}]"
+                if isinstance(item, dict):
+                    styled = _normalize_styled(
+                        item,
+                        label=label,
+                        allow_empty=False,
+                        allow_spans=True,
+                    )
+                    text = styled["text"]
+                    stored: str | dict[str, Any] = styled
+                else:
+                    text = _require_text(item, index, allow_empty=False, label=label)
+                    stored = text
                 if text.startswith("\t"):
                     raise BlockError(
-                        f"blocks[{index}].items[{item_index}] must not start with a tab "
+                        f"{label} must not start with a tab "
                         "(Docs removes leading tabs when creating bullets and shifts indexes)."
                     )
                 total_chars += utf16_len(text)
-                cleaned.append(text)
+                cleaned.append(stored)
             normalized.append({"type": canonical, "items": cleaned})
 
         if total_chars > MAX_TEXT_CHARS:
@@ -156,10 +183,12 @@ def compile_text_run(
     *,
     insert_at: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Build insertText + paragraph style + bullet requests for non-table blocks.
+    """Build insertText, paragraph style, bullet, and updateTextStyle requests.
 
     Indexes assume ``blocks`` are inserted as one string at ``insert_at`` and
-    that no earlier request in the same batch shifts that index.
+    that no earlier request in the same batch shifts that index. Text-style
+    ranges skip the trailing newline and use UTF-16 code units. Phrase spans
+    are applied after the block color so the highlight wins on that phrase.
     Returns ``(requests, utf16_units_inserted)``.
     """
     if insert_at < 1:
@@ -168,29 +197,65 @@ def compile_text_run(
     pieces: list[str] = []
     styles: list[tuple[int, int, str]] = []
     bullet_ranges: list[tuple[int, int, str]] = []
+    # Relative UTF-16 ranges inside the inserted string, excluding the newline.
+    # Block color is queued before phrase spans so the span overlay wins.
+    text_styles: list[tuple[int, int, Any, Any]] = []
     cursor = 0
+
+    def emit_line(
+        text: str,
+        color: Any,
+        background: Any,
+        spans: list[dict[str, Any]],
+        *,
+        named_style: str | None,
+    ) -> None:
+        nonlocal cursor
+        start = cursor
+        pieces.append(text + "\n")
+        if named_style is not None:
+            styles.append((start, start + utf16_len(text + "\n"), named_style))
+        if text and (color is not None or background is not None):
+            text_styles.append((start, start + utf16_len(text), color, background))
+        for span in spans:
+            rel_start = utf16_len(text[: span["start"]])
+            rel_end = utf16_len(text[: span["end"]])
+            text_styles.append(
+                (
+                    start + rel_start,
+                    start + rel_end,
+                    span["color"],
+                    span["backgroundColor"],
+                )
+            )
+        cursor += utf16_len(text + "\n")
 
     for block in blocks:
         block_type = block["type"]
         if block_type in _BULLET_PRESETS:
             start = cursor
             for item in block["items"]:
-                line = item + "\n"
-                pieces.append(line)
-                cursor += utf16_len(line)
+                styled = _as_styled(item)
+                emit_line(
+                    styled["text"],
+                    styled["color"],
+                    styled["backgroundColor"],
+                    styled["spans"],
+                    named_style=None,
+                )
             styles.append((start, cursor, "NORMAL_TEXT"))
             bullet_ranges.append((start, cursor, _BULLET_PRESETS[block_type]))
             continue
 
-        if block_type == "heading":
-            style = HEADING_STYLES[block["level"]]
-            line = block["text"] + "\n"
-        else:
-            style = "NORMAL_TEXT"
-            line = block["text"] + "\n"
-        pieces.append(line)
-        styles.append((cursor, cursor + utf16_len(line), style))
-        cursor += utf16_len(line)
+        styled = _as_styled(block)
+        named = HEADING_STYLES[block["level"]] if block_type == "heading" else "NORMAL_TEXT"
+        emit_line(
+            styled["text"],
+            styled["color"],
+            styled["backgroundColor"],
+            styled["spans"],
+            named_style=named,
+        )
 
     text = "".join(pieces)
     if not text:
@@ -217,6 +282,15 @@ def compile_text_run(
                     "bulletPreset": preset,
                 }
             }
+        )
+    for start, end, color, background in text_styles:
+        requests.append(
+            _text_style_request(
+                insert_at + start,
+                insert_at + end,
+                color=color,
+                background_color=background,
+            )
         )
     return requests, cursor
 
@@ -324,7 +398,7 @@ def _body_table_elements(document: dict[str, Any]) -> list[dict[str, Any]]:
 
 def build_cell_fill_requests(
     table_element: dict[str, Any],
-    rows: list[list[str]],
+    rows: list[list[Any]],
     *,
     header: bool,
 ) -> list[dict[str, Any]]:
@@ -332,6 +406,8 @@ def build_cell_fill_requests(
 
     Requests are ordered from the highest index so earlier cells stay put.
     Header-row text is bolded in the same batch, immediately after its insert.
+    Optional cell ``color`` / ``backgroundColor`` become a second updateTextStyle
+    on that same range (UTF-16, exclusive end, newline excluded).
     """
     indexes = _cell_paragraph_indexes(table_element)
     if len(indexes) != len(rows):
@@ -339,18 +415,22 @@ def build_cell_fill_requests(
             "Google Doc table row count does not match the requested table."
         )
 
-    coords: list[tuple[int, int, str, int]] = []
+    coords: list[tuple[int, str, int, Any, Any]] = []
     for row_index, row in enumerate(rows):
         if len(row) != len(indexes[row_index]):
             raise BlockError(
                 "Google Doc table column count does not match the requested table."
             )
-        for col_index, text in enumerate(row):
+        for col_index, cell in enumerate(row):
+            text, color, background = _cell_parts(cell)
             if text:
-                coords.append((row_index, col_index, text, indexes[row_index][col_index]))
+                coords.append(
+                    (row_index, text, indexes[row_index][col_index], color, background)
+                )
 
     requests: list[dict[str, Any]] = []
-    for row_index, _col_index, text, index in reversed(coords):
+    for row_index, text, index, color, background in reversed(coords):
+        end = index + utf16_len(text)
         requests.append(
             {
                 "insertText": {
@@ -361,16 +441,17 @@ def build_cell_fill_requests(
         )
         if header and row_index == 0:
             requests.append(
-                {
-                    "updateTextStyle": {
-                        "range": {
-                            "startIndex": index,
-                            "endIndex": index + utf16_len(text),
-                        },
-                        "textStyle": {"bold": True},
-                        "fields": "bold",
-                    }
-                }
+                _text_style_request(index, end, bold=True, label="table header")
+            )
+        if color is not None or background is not None:
+            requests.append(
+                _text_style_request(
+                    index,
+                    end,
+                    color=color,
+                    background_color=background,
+                    label="table cell",
+                )
             )
     return requests
 
@@ -452,22 +533,187 @@ def _normalize_table(raw: dict[str, Any], index: int) -> dict[str, Any]:
                 f"blocks[{index}].rows[{row_index}] has {len(row)} cells; "
                 f"expected {width}."
             )
-        normalized_rows.append(
-            [
-                _require_text(
+        cleaned_row: list[str | dict[str, Any]] = []
+        for col_index, cell in enumerate(row):
+            label = f"blocks[{index}].rows[{row_index}][{col_index}]"
+            if isinstance(cell, dict):
+                styled = _normalize_styled(
                     cell,
-                    index,
+                    label=label,
                     allow_empty=True,
-                    label=f"blocks[{index}].rows[{row_index}][{col_index}]",
+                    allow_spans=False,
                 )
-                for col_index, cell in enumerate(row)
-            ]
-        )
+                cleaned_row.append(styled if _has_style(styled) else styled["text"])
+            else:
+                cleaned_row.append(
+                    _require_text(cell, index, allow_empty=True, label=label)
+                )
+        normalized_rows.append(cleaned_row)
 
     header = raw.get("header", True)
     if not isinstance(header, bool):
         raise BlockError(f"blocks[{index}].header must be a boolean.")
     return {"type": "table", "rows": normalized_rows, "header": header}
+
+
+def _normalize_styled(
+    raw: dict[str, Any],
+    *,
+    label: str,
+    allow_empty: bool,
+    allow_spans: bool,
+) -> dict[str, Any]:
+    """Read text plus optional foreground, highlight, and phrase spans."""
+    text = _require_text(raw.get("text"), 0, allow_empty=allow_empty, label=f"{label}.text")
+    try:
+        color = _optional_rgb(raw, "color", label)
+        background = _background_color(raw, label)
+        spans = (
+            _normalize_spans(raw.get("spans"), text, label)
+            if allow_spans
+            else _reject_spans(raw, label)
+        )
+    except TextStyleError as exc:
+        raise BlockError(str(exc)) from exc
+    if not text and (color is not None or background is not None or spans):
+        raise BlockError(f"{label} has color or highlight but no text to style.")
+    return {
+        "text": text,
+        "color": color,
+        "backgroundColor": background,
+        "spans": spans,
+    }
+
+
+def _optional_rgb(raw: dict[str, Any], key: str, label: str) -> dict[str, float] | None:
+    if key not in raw or raw[key] is None:
+        return None
+    from ruvos_google_docs_mcp.text_style import parse_rgb
+
+    return parse_rgb(raw[key], label=f"{label} {key}")
+
+
+def _background_color(raw: dict[str, Any], label: str) -> dict[str, float] | None:
+    has_background = "backgroundColor" in raw and raw["backgroundColor"] is not None
+    has_highlight = "highlight" in raw and raw["highlight"] is not None
+    if has_background and has_highlight:
+        raise BlockError(
+            f"{label} accepts backgroundColor or highlight, not both. "
+            "Both set the same character highlight."
+        )
+    if has_background:
+        return _optional_rgb(raw, "backgroundColor", label)
+    if has_highlight:
+        return _optional_rgb(raw, "highlight", label)
+    return None
+
+
+def _reject_spans(raw: dict[str, Any], label: str) -> list[dict[str, Any]]:
+    spans = raw.get("spans")
+    if spans:
+        raise BlockError(
+            f"{label} does not take spans. Set backgroundColor on the cell, "
+            "or highlight a phrase on a paragraph."
+        )
+    return []
+
+
+def _normalize_spans(
+    raw_spans: Any,
+    text: str,
+    label: str,
+) -> list[dict[str, Any]]:
+    if raw_spans is None:
+        return []
+    if not isinstance(raw_spans, list):
+        raise BlockError(f"{label}.spans must be a list.")
+    spans: list[dict[str, Any]] = []
+    occupied: list[tuple[int, int]] = []
+    for span_index, span in enumerate(raw_spans):
+        span_label = f"{label}.spans[{span_index}]"
+        if not isinstance(span, dict):
+            raise BlockError(f"{span_label} must be an object.")
+        phrase = span.get("text")
+        if not isinstance(phrase, str) or phrase == "":
+            raise BlockError(f"{span_label}.text must be a non-empty string.")
+        if "\n" in phrase or "\r" in phrase:
+            raise BlockError(
+                f"{span_label}.text must be a phrase inside the block, not a new line."
+            )
+        start = text.find(phrase)
+        if start < 0:
+            raise BlockError(f"{span_label}.text was not found in the block text.")
+        end = start + len(phrase)
+        for prev_start, prev_end in occupied:
+            if start < prev_end and end > prev_start:
+                raise BlockError(f"{span_label} overlaps another span.")
+        occupied.append((start, end))
+        color = _optional_rgb(span, "color", span_label)
+        background = _background_color(span, span_label)
+        if color is None and background is None:
+            raise BlockError(f"{span_label} needs color or backgroundColor.")
+        spans.append(
+            {
+                "text": phrase,
+                "start": start,
+                "end": end,
+                "color": color,
+                "backgroundColor": background,
+            }
+        )
+    return spans
+
+
+def _as_styled(value: str | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(value, str):
+        return {"text": value, "color": None, "backgroundColor": None, "spans": []}
+    return {
+        "text": value["text"],
+        "color": value.get("color"),
+        "backgroundColor": value.get("backgroundColor"),
+        "spans": value.get("spans") or [],
+    }
+
+
+def _has_style(styled: dict[str, Any]) -> bool:
+    return bool(
+        styled.get("color") is not None
+        or styled.get("backgroundColor") is not None
+        or styled.get("spans")
+    )
+
+
+def _plain_text(cell: str | dict[str, Any]) -> str:
+    if isinstance(cell, str):
+        return cell
+    return str(cell["text"])
+
+
+def _cell_parts(cell: str | dict[str, Any]) -> tuple[str, Any, Any]:
+    styled = _as_styled(cell)
+    return styled["text"], styled["color"], styled["backgroundColor"]
+
+
+def _text_style_request(
+    start: int,
+    end: int,
+    *,
+    color: Any = None,
+    background_color: Any = None,
+    bold: bool | None = None,
+    label: str = "updateTextStyle",
+) -> dict[str, Any]:
+    try:
+        return update_text_style_request(
+            start,
+            end,
+            color=color,
+            background_color=background_color,
+            bold=bold,
+            label=label,
+        )
+    except TextStyleError as exc:
+        raise BlockError(str(exc)) from exc
 
 
 def _heading_level(level: Any, index: int) -> int:
