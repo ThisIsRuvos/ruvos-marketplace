@@ -23,7 +23,7 @@ Docs scopes are **not** added to the Chat Connect consent. `https://www.googleap
 |------|----------|-------------|
 | `create_doc` | `documents.create`, then `batchUpdate` if `blocks` is set | Create a Doc; return `documentId` + URL |
 | `get_doc` | `documents.get` | Title, URL, plain text, body outline. Headers and footers are omitted |
-| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables |
+| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, optional text color and highlight |
 | `set_header_footer` | `documents.batchUpdate` | Default vs first-page header/footer text, optional page-number slot |
 | `batch_update_doc` | `documents.batchUpdate` | Raw allowed requests on the same `documentId` (follow-up edit) |
 | `insert_image` | Drive `files.create` (`drive.file`) then `insertInlineImage` | PNG, JPEG, or GIF bytes into the Doc. Optional index and point size |
@@ -34,7 +34,21 @@ Tables are inserted in their own `batchUpdate`, then cell text is written from a
 
 `set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. Headers and footers use the `documents` scope only.
 
-`batch_update_doc` allowlists edit request keys (`insertText`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, `insertInlineImage`, …). `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+
+### Text color
+
+`create_doc` and `replace_body` take optional color on a heading, paragraph, list item, or table cell:
+
+- `color` — foreground. `#RGB`, `#RRGGBB`, or RGB floats from 0 to 1 (`{"red": 0.07058823529411765, "green": 0.1607843137254902, "blue": 0.28627450980392155}` is `#122949`, or `[red, green, blue]`).
+- `backgroundColor` — character highlight. `highlight` is the same field. Pass one of them, not both. This is not paragraph shading.
+- `spans` — `[{"text": "this phrase", "backgroundColor": "#FFF3B0"}]` on a heading, paragraph, or list item. The first match is styled. Table cells do not take spans; set `backgroundColor` on the cell.
+
+Docs `rgbColor` channels are floats from 0 to 1, not 0–255. A `#RRGGBB` value is converted (`channel / 255`). Named colors are not a palette. The compiler writes `updateTextStyle` after the paragraph style. Range indexes are UTF-16 code units and `endIndex` is exclusive. The trailing newline is left unstyled. Callers of `create_doc` and `replace_body` do not hand-write those indexes. The builder is `update_text_style_request` in `ruvos_google_docs_mcp/text_style.py`.
+
+`get_doc` returns the words, not the colors. Confirm color in the Doc UI. A raw `batch_update_doc` `updateTextStyle` still works when you already know a UTF-16 range: `foregroundColor.color.rgbColor` and `fields` of `foregroundColor` and/or `backgroundColor`.
+
+OAuth scopes are unchanged. Text color uses `documents` only.
 
 `insert_image` does not take a hosted URL. It uploads the bytes with Drive multipart (`uploadType=multipart`, 5 MiB cap), shares that staging file as anyone-with-the-link for the Docs fetch, calls `insertInlineImage`, then deletes the staging file in a `finally` path even when the insert fails. The Docs API fetches the image URI without the user token and will not accept raw bytes, so the short-lived link is required. That URL is redacted from logs. Full `drive` is not used. If Workspace policy blocks anyone-with-the-link, the insert fails closed and the staging file is still deleted when Drive allows it. Non-PHI images only until the Workspace BAA covers Docs. NFRHC and other PHI-adjacent images use the same BAA gate as Doc text.
 
