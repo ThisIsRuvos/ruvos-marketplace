@@ -22,6 +22,7 @@ from ruvos_google_docs_mcp.blocks import (
     insert_table_request,
     segment_blocks,
     summarize_document,
+    table_start_indexes,
     validate_blocks,
 )
 from ruvos_google_docs_mcp.config import (
@@ -206,6 +207,11 @@ async def apply_structured_body(
     end_index = body_end_index(document)
     cursor = 1 if mode == "replace" else max(end_index - 1, 1)
     pending_delete = delete_body_request(end_index) if mode == "replace" else None
+    # Indexes of tables already in the body. A body delete drops them; text
+    # inserted at ``cursor`` shifts any table that starts at or after it.
+    # Used to tell the table we just inserted from a pre-existing one when
+    # Docs places the new table at a shifted index.
+    prior_table_starts = table_start_indexes(document)
 
     for kind, payload in segment_blocks(normalized):
         if kind == "text":
@@ -214,10 +220,15 @@ async def apply_structured_body(
             if pending_delete is not None:
                 batch.append(pending_delete)
                 pending_delete = None
+                prior_table_starts = []
             batch.extend(text_requests)
             if batch:
                 await batch_update_document(
                     access_token, document_id, batch, timeout=timeout
+                )
+            if inserted:
+                prior_table_starts = _shift_table_starts(
+                    prior_table_starts, cursor, inserted
                 )
             cursor += inserted
             continue
@@ -227,6 +238,7 @@ async def apply_structured_body(
         if pending_delete is not None:
             batch.append(pending_delete)
             pending_delete = None
+            prior_table_starts = []
         table_start = cursor
         batch.append(
             insert_table_request(
@@ -237,7 +249,11 @@ async def apply_structured_body(
         )
         await batch_update_document(access_token, document_id, batch, timeout=timeout)
         document = await get_document(access_token, document_id, timeout=timeout)
-        table_element = find_table_element(document, table_start)
+        table_element = find_table_element(
+            document,
+            table_start,
+            prior_table_starts=prior_table_starts,
+        )
         fill = build_cell_fill_requests(
             table_element,
             rows,
@@ -248,8 +264,13 @@ async def apply_structured_body(
                 access_token, document_id, fill, timeout=timeout
             )
             document = await get_document(access_token, document_id, timeout=timeout)
-            table_element = find_table_element(document, table_start)
+            table_element = find_table_element(
+                document,
+                table_start,
+                prior_table_starts=prior_table_starts,
+            )
         cursor = int(table_element["endIndex"])
+        prior_table_starts = table_start_indexes(document)
 
     if pending_delete is not None:
         await batch_update_document(
@@ -331,6 +352,13 @@ def _parse_response(response: httpx.Response) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise DocsApiError("Docs API returned a non-object JSON body.")
     return payload
+
+
+def _shift_table_starts(starts: list[int], at: int, delta: int) -> list[int]:
+    """Move table indexes at or after ``at`` by ``delta`` UTF-16 units."""
+    if delta == 0:
+        return list(starts)
+    return [start + delta if start >= at else start for start in starts]
 
 
 def _extract_error_message(response: httpx.Response) -> str:

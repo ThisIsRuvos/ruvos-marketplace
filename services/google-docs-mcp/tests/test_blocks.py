@@ -9,6 +9,7 @@ from ruvos_google_docs_mcp.blocks import (
     build_cell_fill_requests,
     compile_text_run,
     delete_body_request,
+    find_table_element,
     summarize_document,
     utf16_len,
     validate_blocks,
@@ -178,6 +179,65 @@ def test_cell_fill_is_reverse_index_and_bolds_header() -> None:
     assert bolds[0]["range"]["startIndex"] == para(0, 1)
 
 
+def test_find_table_accepts_shifted_start_index() -> None:
+    requested = 18
+    shifted = _table_element(requested + 1)
+    found = find_table_element(
+        _doc_with_tables([shifted]),
+        requested,
+        prior_table_starts=[],
+    )
+    assert found["startIndex"] == requested + 1
+    requests = build_cell_fill_requests(
+        found,
+        [["Req", "Status"], ["Access", "Gap"]],
+        header=True,
+    )
+    inserts = [req["insertText"] for req in requests if "insertText" in req]
+    assert inserts[-1]["location"]["index"] == shifted["table"]["tableRows"][0]["tableCells"][0][
+        "content"
+    ][0]["startIndex"]
+    bolds = [req["updateTextStyle"] for req in requests if "updateTextStyle" in req]
+    assert len(bolds) == 2
+    assert bolds[0]["textStyle"]["bold"] is True
+
+
+def test_find_table_accepts_sole_new_table_shifted_backward() -> None:
+    requested = 20
+    shifted = _table_element(requested - 3)
+    found = find_table_element(
+        _doc_with_tables([shifted]),
+        requested,
+        prior_table_starts=[],
+    )
+    assert found is shifted
+
+
+def test_find_table_rejects_ambiguous_and_preexisting_tables() -> None:
+    preexisting = _table_element(5)
+    other = _table_element(30)
+    with pytest.raises(BlockError, match="Refused to write cell text into a different table"):
+        find_table_element(
+            _doc_with_tables([preexisting, other]),
+            18,
+            prior_table_starts=[],
+        )
+    with pytest.raises(BlockError, match="Refused to write cell text into a different table"):
+        find_table_element(
+            _doc_with_tables([preexisting]),
+            18,
+            prior_table_starts=[5],
+        )
+    # The new table is the one that was not already in the body.
+    inserted = _table_element(19)
+    found = find_table_element(
+        _doc_with_tables([preexisting, inserted]),
+        18,
+        prior_table_starts=[5],
+    )
+    assert found["startIndex"] == 19
+
+
 def test_ragged_table_and_h4_rejected() -> None:
     with pytest.raises(BlockError, match="expected 2"):
         validate_blocks([{"type": "table", "rows": [["a", "b"], ["only"]]}])
@@ -285,6 +345,28 @@ def test_parse_response_403_tells_user_to_reconnect_for_docs_scopes() -> None:
     with pytest.raises(DocsApiError, match=DOCUMENTS_SCOPE) as caught:
         _parse_response(response)
     assert caught.value.status_code == 403
+
+
+def _table_element(start: int) -> dict:
+    columns = 2
+
+    def para(row: int, col: int) -> int:
+        return start + 3 + row * (1 + columns * 2) + col * 2
+
+    return {
+        "startIndex": start,
+        "endIndex": start + 12,
+        "table": {
+            "tableRows": [
+                {"tableCells": [_cell(para(0, 0)), _cell(para(0, 1))]},
+                {"tableCells": [_cell(para(1, 0)), _cell(para(1, 1))]},
+            ]
+        },
+    }
+
+
+def _doc_with_tables(tables: list[dict]) -> dict:
+    return {"body": {"content": [{"endIndex": 1, "sectionBreak": {}}, *tables]}}
 
 
 def _cell(start: int) -> dict:
