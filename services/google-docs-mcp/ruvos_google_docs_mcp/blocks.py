@@ -256,15 +256,70 @@ def body_end_index(document: dict[str, Any]) -> int:
     return end
 
 
-def find_table_element(document: dict[str, Any], start_index: int) -> dict[str, Any]:
-    """Return the body table structural element that starts at ``start_index``."""
-    for element in (document.get("body") or {}).get("content") or []:
-        if "table" in element and element.get("startIndex") == start_index:
-            return element
-    raise BlockError(
+def table_start_indexes(document: dict[str, Any]) -> list[int]:
+    """Return start indexes of top-level body tables, in document order."""
+    return [element["startIndex"] for element in _body_table_elements(document)]
+
+
+def find_table_element(
+    document: dict[str, Any],
+    start_index: int,
+    *,
+    prior_table_starts: list[int],
+) -> dict[str, Any]:
+    """Return the body table inserted at or near ``start_index``.
+
+    ``insertTable`` writes a newline before the table, so the structural
+    element's ``startIndex`` is often ``location.index + 1`` (or another
+    shifted index) rather than the requested location. ``prior_table_starts``
+    are the body table indexes from before this insert. The inserted table is
+    the unique new table: an exact index match, the sole table at or after
+    ``start_index``, or the sole new table when the index moved backward.
+
+    If the document gained a different number of tables, or more than one
+    table could be the new one, this raises instead of writing into the
+    wrong table.
+    """
+    tables = _body_table_elements(document)
+    prior = [start for start in prior_table_starts if isinstance(start, int)]
+    if len(tables) != len(prior) + 1:
+        raise _missing_inserted_table(start_index)
+
+    prior_set = set(prior)
+    exact = [table for table in tables if table["startIndex"] == start_index]
+    if len(exact) > 1:
+        raise _missing_inserted_table(start_index)
+    if len(exact) == 1 and start_index not in prior_set:
+        return exact[0]
+
+    forward = [table for table in tables if table["startIndex"] >= start_index]
+    if len(forward) == 1:
+        return forward[0]
+    if len(forward) > 1:
+        raise _missing_inserted_table(start_index)
+
+    novel = [table for table in tables if table["startIndex"] not in prior_set]
+    if len(novel) == 1:
+        return novel[0]
+    raise _missing_inserted_table(start_index)
+
+
+def _missing_inserted_table(start_index: int) -> BlockError:
+    return BlockError(
         f"Inserted table was not found at index {start_index}. "
         "Refused to write cell text into a different table."
     )
+
+
+def _body_table_elements(document: dict[str, Any]) -> list[dict[str, Any]]:
+    tables: list[dict[str, Any]] = []
+    for element in (document.get("body") or {}).get("content") or []:
+        if "table" not in element:
+            continue
+        if not isinstance(element.get("startIndex"), int):
+            continue
+        tables.append(element)
+    return tables
 
 
 def build_cell_fill_requests(
