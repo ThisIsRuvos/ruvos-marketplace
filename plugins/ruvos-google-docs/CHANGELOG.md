@@ -1,11 +1,15 @@
 # Changelog
 
+## 0.4.1
+
+- Fail closed on a native table of contents. The Google Docs API cannot insert one: `insertTableOfContents` is not a `documents.batchUpdate` field and returns HTTP 400.
+- `{type: "toc"}` and `insert_toc` raise that error and do not call the Docs API. `insertTableOfContents` is not allowlisted.
+- Soft-prove is headings via MCP, then **Insert → Table of contents** in the Doc UI. No synthetic TOC. No Apps Script.
+- `get_doc` can still read a TOC that was added in the Doc UI.
+
 ## 0.4.0
 
-- `create_doc` and `replace_body` accept a `toc` block. Headings in that call are written first, then `insertTableOfContents` builds the entries from H1–H3. One TOC per call.
-- `insert_toc` inserts one table of contents into a Doc that already has headings. Omit `index` to place it at the start of the body.
-- `batch_update_doc` allowlists `insertTableOfContents`. No new OAuth scope. No Drive call. No re-consent.
-- `get_doc` outline includes `{type: "toc", entries: [...]}` when the body has a table of contents.
+- Attempted a `toc` block and `insert_toc` via `insertTableOfContents`. Soft-prove failed: Docs API HTTP 400 `Unknown name "insertTableOfContents"`. Superseded by 0.4.1.
 
 ## 0.3.0
 

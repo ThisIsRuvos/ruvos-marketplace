@@ -1,15 +1,15 @@
 """Structured Google Doc blocks compiled to Docs API batchUpdate requests.
 
 The deliverable is always a Google Doc edited in place. Callers pass headings,
-paragraphs, lists, tables, and an optional table of contents — not HTML, Word,
-or a markdown file upload.
+paragraphs, lists, and tables — not HTML, Word, or a markdown file upload.
 
 Optional ``color`` (foreground) and ``backgroundColor`` / ``highlight`` compile
 to ``updateTextStyle`` RGB. Phrase ``spans`` are matched in the block text;
 the compiler computes UTF-16 indexes.
 
-A ``toc`` block becomes ``insertTableOfContents`` after the other blocks in
-that call are written, so the TOC is built from H1–H3 styles already in the Doc.
+A ``toc`` block fails closed. The Docs API has no ``batchUpdate`` field that
+inserts a native table of contents. Headings are written here; the TOC is
+Insert → Table of contents in the Doc UI.
 """
 
 from __future__ import annotations
@@ -63,6 +63,23 @@ class BlockError(ValueError):
     """Raised when structured blocks cannot be compiled to a Docs edit."""
 
 
+# documents.batchUpdate rejects insertTableOfContents (HTTP 400, unknown name).
+# Do not build that request. Do not invent a heading list that looks like a TOC.
+NATIVE_TOC_ERROR = (
+    "Google Docs API cannot insert a native TOC; use Doc UI "
+    "Insert → Table of contents after headings are written via MCP."
+)
+
+_TOC_BLOCK_TYPES = frozenset(
+    {
+        "toc",
+        "table_of_contents",
+        "tableofcontents",
+        "insert_toc",
+    }
+)
+
+
 def utf16_len(text: str) -> int:
     """Docs API indexes count UTF-16 code units, not Python code points."""
     return len(text.encode("utf-16-le")) // 2
@@ -87,24 +104,17 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
         if key in _REJECTED_TYPES:
             raise BlockError(
                 "HTML, Word/.docx, and raw markdown are not a deliverable. "
-                "Pass structured blocks (heading, paragraph, bullets, numbered, table, toc) "
+                "Pass structured blocks (heading, paragraph, bullets, numbered, table) "
                 "so documents.batchUpdate edits the Google Doc in place."
             )
+        if key in _TOC_BLOCK_TYPES:
+            raise BlockError(NATIVE_TOC_ERROR)
         canonical = _TEXT_TYPES.get(key)
-        if canonical is None and key not in ("table", "toc", "table_of_contents"):
+        if canonical is None and key != "table":
             raise BlockError(
                 f"blocks[{index}].type '{block_type}' is not supported. "
-                "Use heading, paragraph, bullets, numbered, table, or toc."
+                "Use heading, paragraph, bullets, numbered, or table."
             )
-        if key in ("toc", "table_of_contents"):
-            _reject_toc_payload(raw, index)
-            if any(block["type"] == "toc" for block in normalized):
-                raise BlockError(
-                    "blocks may include only one table of contents. "
-                    "Pass a single toc block."
-                )
-            normalized.append({"type": "toc"})
-            continue
         if key == "table":
             table = _normalize_table(raw, index)
             total_chars += sum(
@@ -171,21 +181,21 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
 def segment_blocks(
     blocks: list[dict[str, Any]],
 ) -> list[tuple[str, Any]]:
-    """Split blocks into text runs separated by tables and a table of contents.
+    """Split blocks into text runs separated by tables.
 
     A table cannot share a batchUpdate with later insertText that targets
     indexes inside that table (Docs shifts those indexes past the table).
-    A ``toc`` segment is recorded and inserted only after the other blocks
-    in the call exist, so ``insertTableOfContents`` sees their heading styles.
     """
     segments: list[tuple[str, Any]] = []
     text_run: list[dict[str, Any]] = []
     for block in blocks:
-        if block["type"] in ("table", "toc"):
+        if block["type"] in _TOC_BLOCK_TYPES:
+            raise BlockError(NATIVE_TOC_ERROR)
+        if block["type"] == "table":
             if text_run:
                 segments.append(("text", text_run))
                 text_run = []
-            segments.append((block["type"], block))
+            segments.append(("table", block))
         else:
             text_run.append(block)
     if text_run:
@@ -247,11 +257,8 @@ def compile_text_run(
 
     for block in blocks:
         block_type = block["type"]
-        if block_type == "toc":
-            raise BlockError(
-                "A table of contents is inserted with insertTableOfContents, "
-                "not inside a text run."
-            )
+        if block_type in _TOC_BLOCK_TYPES:
+            raise BlockError(NATIVE_TOC_ERROR)
         if block_type in _BULLET_PRESETS:
             start = cursor
             for item in block["items"]:
@@ -339,36 +346,6 @@ def insert_table_request(*, index: int, rows: int, columns: int) -> dict[str, An
     }
 
 
-def insert_toc_request(index: int) -> dict[str, Any]:
-    """Build ``insertTableOfContents`` at a body index.
-
-    The index is a UTF-16 location inside the body. Heading styles must
-    already be in the Doc; this request does not take a list of entries.
-    No ``segmentId`` — a TOC is body content, not a header or footer.
-    """
-    if isinstance(index, bool) or not isinstance(index, int) or index < 1:
-        raise BlockError("Table of contents index must be an integer >= 1.")
-    return {"insertTableOfContents": {"location": {"index": index}}}
-
-
-def resolve_toc_index(document: dict[str, Any], index: int | None) -> int:
-    """Default a missing index to the start of the body (index 1)."""
-    end = body_end_index(document)
-    if index is None:
-        return 1
-    if isinstance(index, bool) or not isinstance(index, int) or index < 1:
-        raise BlockError(
-            "index must be an integer >= 1 (UTF-16 code units in the body). "
-            "Omit index to insert the table of contents at the start."
-        )
-    last = max(end - 1, 1)
-    if index > last:
-        raise BlockError(
-            f"index {index} is outside the body. The last insertable index is {last}."
-        )
-    return index
-
-
 def body_end_index(document: dict[str, Any]) -> int:
     """Return the body segment end index (empty docs are 2)."""
     content = (document.get("body") or {}).get("content") or []
@@ -433,111 +410,6 @@ def _missing_inserted_table(start_index: int) -> BlockError:
         f"Inserted table was not found at index {start_index}. "
         "Refused to write cell text into a different table."
     )
-
-
-def toc_start_indexes(document: dict[str, Any]) -> list[int]:
-    """Return start indexes of top-level body tables of contents, in order."""
-    return [element["startIndex"] for element in _body_toc_elements(document)]
-
-
-def body_has_heading(document: dict[str, Any]) -> bool:
-    """True when the body has a non-empty H1, H2, or H3 paragraph.
-
-    TOC entries are skipped. A table of contents is not itself a heading
-    source for a second insert.
-    """
-    for element in (document.get("body") or {}).get("content") or []:
-        if "paragraph" not in element:
-            continue
-        paragraph = element["paragraph"]
-        named = (paragraph.get("paragraphStyle") or {}).get("namedStyleType") or ""
-        if named in HEADING_STYLES.values() and _paragraph_plain_text(paragraph).strip():
-            return True
-    return False
-
-
-def find_toc_element(
-    document: dict[str, Any],
-    start_index: int,
-    *,
-    prior_toc_starts: list[int],
-) -> dict[str, Any]:
-    """Return the body table of contents inserted at or near ``start_index``.
-
-    ``insertTableOfContents`` may place the element at the requested index
-    or one past it when Docs inserts a newline first (the same shift as
-    ``insertTable``). ``prior_toc_starts`` are the body TOC indexes from
-    before this insert.
-    """
-    tocs = _body_toc_elements(document)
-    prior = [start for start in prior_toc_starts if isinstance(start, int)]
-    if len(tocs) != len(prior) + 1:
-        raise _missing_inserted_toc(start_index)
-
-    prior_set = set(prior)
-    exact = [toc for toc in tocs if toc["startIndex"] == start_index]
-    if len(exact) > 1:
-        raise _missing_inserted_toc(start_index)
-    if len(exact) == 1 and start_index not in prior_set:
-        return exact[0]
-
-    forward = [toc for toc in tocs if toc["startIndex"] >= start_index]
-    if len(forward) == 1:
-        return forward[0]
-    if len(forward) > 1:
-        raise _missing_inserted_toc(start_index)
-
-    novel = [toc for toc in tocs if toc["startIndex"] not in prior_set]
-    if len(novel) == 1:
-        return novel[0]
-    raise _missing_inserted_toc(start_index)
-
-
-def toc_result(element: dict[str, Any]) -> dict[str, Any]:
-    """Compact TOC location plus the heading lines documents.get returned."""
-    start = element.get("startIndex")
-    end = element.get("endIndex")
-    if not isinstance(start, int) or not isinstance(end, int):
-        raise BlockError("Table of contents is missing startIndex or endIndex.")
-    return {
-        "startIndex": start,
-        "endIndex": end,
-        "entries": _toc_entries(element.get("tableOfContents") or {}),
-    }
-
-
-def _missing_inserted_toc(start_index: int) -> BlockError:
-    return BlockError(
-        f"Inserted table of contents was not found at index {start_index}. "
-        "insertTableOfContents did not leave a TOC in the body."
-    )
-
-
-def _body_toc_elements(document: dict[str, Any]) -> list[dict[str, Any]]:
-    tocs: list[dict[str, Any]] = []
-    for element in (document.get("body") or {}).get("content") or []:
-        if "tableOfContents" not in element:
-            continue
-        if not isinstance(element.get("startIndex"), int):
-            continue
-        tocs.append(element)
-    return tocs
-
-
-def _reject_toc_payload(raw: dict[str, Any], index: int) -> None:
-    """A TOC has no caller-supplied entries. Headings in the Doc supply them."""
-    label = f"blocks[{index}]"
-    if raw.get("text") or raw.get("items") or raw.get("rows"):
-        raise BlockError(
-            f"{label} type toc does not take text, items, or rows. "
-            "Write heading blocks; insertTableOfContents builds the entries."
-        )
-    for key in ("color", "backgroundColor", "highlight", "spans", "level"):
-        if raw.get(key) not in (None, "", [], {}):
-            raise BlockError(
-                f"{label} type toc does not take {key}. "
-                "Style the headings, not the table of contents."
-            )
 
 
 def _body_table_elements(document: dict[str, Any]) -> list[dict[str, Any]]:
@@ -622,8 +494,8 @@ def summarize_document(document: dict[str, Any]) -> dict[str, Any]:
 
     Header and footer segments are not walked. get_doc callers that need them
     should read the Doc in the browser, or call set_header_footer.
-    A table of contents is a body element. Its entries are the heading lines
-    inside that element. Confirm them in the Doc UI.
+    A table of contents already in the body (inserted in the Doc UI) is read
+    back as ``type: toc``. This function does not create one.
     """
     document_id = document.get("documentId")
     outline = _outline_from_body(document)

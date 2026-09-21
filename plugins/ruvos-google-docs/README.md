@@ -56,11 +56,11 @@ Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth clie
 | Tool | What it does |
 |------|----------------|
 | `create_doc` | Create a Google Doc. Optional `blocks` write the first body in the same call. Returns `documentId` and `https://docs.google.com/document/d/<id>/edit`. |
-| `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. Optional text color, highlight, and one `toc` block. |
-| `insert_toc` | Insert one table of contents (`insertTableOfContents`) on a Doc that already has H1–H3. Omit `index` to put it at the start of the body. |
+| `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. Optional text color and highlight. `{type: "toc"}` fails closed. |
+| `insert_toc` | Fails closed. The Docs API cannot insert a native table of contents. |
 | `set_header_footer` | Set default and optional first-page header/footer text on an existing Doc. Optional `page_number` right-aligns that default segment. |
-| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `updateTextStyle`, `createHeader`, `createFooter`, `insertTableOfContents`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `updateTextStyle` and `insertInlineImage` stay allowlisted. |
-| `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). A TOC in the body is `{type: "toc", entries: [...]}`. |
+| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `updateTextStyle`, `createHeader`, `createFooter`). `insertTableOfContents` is rejected. `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `updateTextStyle` and `insertInlineImage` stay allowlisted. |
+| `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). A TOC added in the Doc UI is `{type: "toc", entries: [...]}`. |
 | `insert_image` | Upload PNG, JPEG, or GIF bytes with `drive.file`, then `insertInlineImage` on that `documentId`. Optional `index`, `width_pt`, and `height_pt`. |
 
 `blocks` is a list of objects:
@@ -70,7 +70,7 @@ Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth clie
 - `{"type": "bullets", "items": ["...", "..."]}` (alias `bullet_list`)
 - `{"type": "numbered", "items": ["...", "..."]}` (alias `numbered_list`)
 - `{"type": "table", "header": true, "rows": [["H1", "H2"], ["a", "b"]]}`
-- `{"type": "toc"}` — one per call. No text. Headings in the same call are written first, then `insertTableOfContents` builds the entries from H1–H3. Alias `table_of_contents`.
+- `{"type": "toc"}` — rejected. The Google Docs API cannot insert a native TOC. Alias `table_of_contents` is rejected the same way.
 
 Optional on a heading, paragraph, list item, or table cell:
 
@@ -98,13 +98,13 @@ Do not pass `type: html`, `docx`, `word`, or `markdown`. Those are rejected. Mar
 
 ### Table of contents
 
-`{"type": "toc"}` does not take entries. The Doc's heading styles do.
+The Google Docs API cannot insert a native TOC. `documents.batchUpdate` has no `insertTableOfContents` field. Sending that name returns HTTP 400 (`Unknown name "insertTableOfContents"`).
 
-`insert_toc` is the helper when the headings are already in the Doc. Omit `index` (UTF-16, body) to insert at the start. A second TOC is refused. Rebuild with `replace_body` and one `toc` block. `mode=replace` deletes the previous body, including an old TOC, then writes the new blocks.
+`{"type": "toc"}` and `insert_toc` fail closed with that limitation. They do not call the Docs API. `batch_update_doc` rejects `insertTableOfContents` the same way. There is no synthetic TOC (no heading list standing in for one) and no Apps Script.
 
-No new OAuth scope. No Drive call. No re-consent. TOC uses `documents` only, the same scope as headings.
+Write the headings with `create_doc` or `replace_body`. Then in the Doc, use **Insert → Table of contents**. No new OAuth scope. No re-consent.
 
-`get_doc` returns `entries` for a body TOC. Refresh the Doc and confirm the UI lists the same headings.
+If a TOC is already in the body because someone used the Doc UI, `get_doc` can return `{type: "toc", entries: [...]}` from that element. That read does not create the TOC. Confirm the list in the Doc UI.
 
 ### `insert_image`
 
@@ -242,29 +242,27 @@ If the heading, the black body, or the single highlighted phrase is missing in t
 
 ### 1c. Non-PHI table of contents
 
-Use a synthetic Doc. No patient data and no PHI. The TOC lists heading styles. Confirm that list in the Doc UI after a refresh.
+Use a synthetic Doc. No patient data and no PHI. MCP writes the headings. The table of contents is **Insert → Table of contents** in the Doc UI. MCP does not insert it.
 
-1. `create_doc` with title `Docs MCP TOC sample (non-PHI)` and these blocks, or `replace_body` on a new Doc:
+1. `create_doc` with title `Docs MCP TOC sample (non-PHI)`, or `replace_body` on a new Doc:
 
 ```json
 [
   {"type": "heading", "level": 1, "text": "Docs MCP sample"},
-  {"type": "toc"},
   {"type": "heading", "level": 2, "text": "Scope"},
   {"type": "paragraph", "text": "Synthetic note. No patient data."}
 ]
 ```
 
-The compiler writes both headings before `insertTableOfContents`, so the TOC includes `Docs MCP sample` and `Scope`.
+Do not pass `{"type": "toc"}`. That call fails closed and does not write the body.
 
-2. Refresh the Doc. The table of contents lists those two headings.
-3. `get_doc` on the same id returns an outline block `{"type": "toc", "entries": ["Docs MCP sample", "Scope"]}`. The UI is the check that matters. `outlineScope` stays `body`.
+2. Refresh the Doc. The H1 and H2 are there.
+3. In the Doc UI, click **Insert → Table of contents**. Refresh again. The TOC lists `Docs MCP sample` and `Scope`.
+4. `get_doc` on the same id returns those headings. After the UI insert, the outline may include `{"type": "toc", "entries": ["Docs MCP sample", "Scope"]}`. `outlineScope` stays `body`. The UI is the check that matters.
 
-Equivalent two-step path, still non-PHI: create the Doc with the H1 and H2 and no `toc` block, then `insert_toc` on that `documentId` with `index` omitted. The TOC is inserted at the start of the body. Refresh. The same two headings appear in the TOC.
+`insert_toc` on that `documentId` fails closed with the same API limitation. It does not call `documents.batchUpdate`. A raw `insertTableOfContents` request on `batch_update_doc` fails closed the same way.
 
-Follow-up on that Doc: `replace_body` with `mode=replace`, a new H1, a `toc` block, and a new H2. The previous body, including the old TOC, is replaced. Refresh. The new TOC lists the new headings and the Doc still opens.
-
-If the TOC is missing, or it does not list both headings, the soft-prove failed. If the tool returns a Docs API error that `insertTableOfContents` is an unknown request, the insert did not run. Hand that error back with the Doc URL. Do not fake a TOC out of normal paragraphs.
+If the headings are missing, the soft-prove failed. If the TOC is missing after Insert → Table of contents, the UI step failed. Do not invent a TOC out of normal paragraphs, and do not use Apps Script.
 
 ### 2. Non-PHI inline image (local PNG)
 
