@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- `create_doc` and `replace_body` accept a `toc` block. Headings in that call are written first, then `insertTableOfContents` builds the entries from H1–H3. One TOC per call.
+- `insert_toc` inserts one table of contents into a Doc that already has headings. Omit `index` to place it at the start of the body.
+- `batch_update_doc` allowlists `insertTableOfContents`. No new OAuth scope. No Drive call. No re-consent.
+- `get_doc` outline includes `{type: "toc", entries: [...]}` when the body has a table of contents.
+
 ## 0.3.0
 
 - `create_doc` and `replace_body` accept optional `color` (foreground) and `backgroundColor` or `highlight` (character highlight) on headings, paragraphs, list items, and table cells. `spans` highlight one phrase inside a heading, paragraph, or list item. The compiler emits `updateTextStyle` with `rgbColor` floats from 0 to 1. Callers do not hand-write UTF-16 indexes.

@@ -30,6 +30,7 @@ from ruvos_google_docs_mcp.tools import (
     CREATE_DOC_DESCRIPTION,
     GET_DOC_DESCRIPTION,
     INSERT_IMAGE_DESCRIPTION,
+    INSERT_TOC_DESCRIPTION,
     REPLACE_BODY_DESCRIPTION,
     SET_HEADER_FOOTER_DESCRIPTION,
 )
@@ -73,6 +74,7 @@ def test_tool_descriptions_ban_word_html_and_markdown_handoff() -> None:
         REPLACE_BODY_DESCRIPTION,
         BATCH_UPDATE_DOC_DESCRIPTION,
         INSERT_IMAGE_DESCRIPTION,
+        INSERT_TOC_DESCRIPTION,
         SET_HEADER_FOOTER_DESCRIPTION,
     ):
         lowered = description.lower()

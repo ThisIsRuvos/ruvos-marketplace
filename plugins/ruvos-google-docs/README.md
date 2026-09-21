@@ -56,10 +56,11 @@ Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth clie
 | Tool | What it does |
 |------|----------------|
 | `create_doc` | Create a Google Doc. Optional `blocks` write the first body in the same call. Returns `documentId` and `https://docs.google.com/document/d/<id>/edit`. |
-| `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. Optional text color and highlight. |
+| `replace_body` | Replace (`mode=replace`, default) or append (`mode=append`) the body in place. Optional text color, highlight, and one `toc` block. |
+| `insert_toc` | Insert one table of contents (`insertTableOfContents`) on a Doc that already has H1–H3. Omit `index` to put it at the start of the body. |
 | `set_header_footer` | Set default and optional first-page header/footer text on an existing Doc. Optional `page_number` right-aligns that default segment. |
-| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `updateTextStyle`, `createHeader`, `createFooter`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `updateTextStyle` and `insertInlineImage` stay allowlisted. |
-| `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). |
+| `batch_update_doc` | Raw `documents.batchUpdate` requests for a follow-up edit on the **same** `documentId` (for example `replaceAllText`, `updateTextStyle`, `createHeader`, `createFooter`, `insertTableOfContents`). `insertText` and `updateParagraphStyle` may use a header or footer `segmentId`. `updateTextStyle` and `insertInlineImage` stay allowlisted. |
+| `get_doc` | Read title, URL, plain text, and a **body** outline. Headers and footers are omitted (`outlineScope` is `body`). A TOC in the body is `{type: "toc", entries: [...]}`. |
 | `insert_image` | Upload PNG, JPEG, or GIF bytes with `drive.file`, then `insertInlineImage` on that `documentId`. Optional `index`, `width_pt`, and `height_pt`. |
 
 `blocks` is a list of objects:
@@ -69,6 +70,7 @@ Ops add `https://www.googleapis.com/auth/drive.file` on that existing OAuth clie
 - `{"type": "bullets", "items": ["...", "..."]}` (alias `bullet_list`)
 - `{"type": "numbered", "items": ["...", "..."]}` (alias `numbered_list`)
 - `{"type": "table", "header": true, "rows": [["H1", "H2"], ["a", "b"]]}`
+- `{"type": "toc"}` — one per call. No text. Headings in the same call are written first, then `insertTableOfContents` builds the entries from H1–H3. Alias `table_of_contents`.
 
 Optional on a heading, paragraph, list item, or table cell:
 
@@ -93,6 +95,16 @@ Do not pass `type: html`, `docx`, `word`, or `markdown`. Those are rejected. Mar
 - `page_number` — `true` right-aligns the default segment
 
 `get_doc` does not echo that header or footer back. Confirm them in the Doc UI. Headers and footers use the `documents` scope. They do not use `drive.file`.
+
+### Table of contents
+
+`{"type": "toc"}` does not take entries. The Doc's heading styles do.
+
+`insert_toc` is the helper when the headings are already in the Doc. Omit `index` (UTF-16, body) to insert at the start. A second TOC is refused. Rebuild with `replace_body` and one `toc` block. `mode=replace` deletes the previous body, including an old TOC, then writes the new blocks.
+
+No new OAuth scope. No Drive call. No re-consent. TOC uses `documents` only, the same scope as headings.
+
+`get_doc` returns `entries` for a body TOC. Refresh the Doc and confirm the UI lists the same headings.
 
 ### `insert_image`
 
@@ -228,6 +240,32 @@ Use a synthetic Doc. No patient data and no PHI. `get_doc` returns the words. Co
 
 If the heading, the black body, or the single highlighted phrase is missing in the Doc UI, the color soft-prove failed.
 
+### 1c. Non-PHI table of contents
+
+Use a synthetic Doc. No patient data and no PHI. The TOC lists heading styles. Confirm that list in the Doc UI after a refresh.
+
+1. `create_doc` with title `Docs MCP TOC sample (non-PHI)` and these blocks, or `replace_body` on a new Doc:
+
+```json
+[
+  {"type": "heading", "level": 1, "text": "Docs MCP sample"},
+  {"type": "toc"},
+  {"type": "heading", "level": 2, "text": "Scope"},
+  {"type": "paragraph", "text": "Synthetic note. No patient data."}
+]
+```
+
+The compiler writes both headings before `insertTableOfContents`, so the TOC includes `Docs MCP sample` and `Scope`.
+
+2. Refresh the Doc. The table of contents lists those two headings.
+3. `get_doc` on the same id returns an outline block `{"type": "toc", "entries": ["Docs MCP sample", "Scope"]}`. The UI is the check that matters. `outlineScope` stays `body`.
+
+Equivalent two-step path, still non-PHI: create the Doc with the H1 and H2 and no `toc` block, then `insert_toc` on that `documentId` with `index` omitted. The TOC is inserted at the start of the body. Refresh. The same two headings appear in the TOC.
+
+Follow-up on that Doc: `replace_body` with `mode=replace`, a new H1, a `toc` block, and a new H2. The previous body, including the old TOC, is replaced. Refresh. The new TOC lists the new headings and the Doc still opens.
+
+If the TOC is missing, or it does not list both headings, the soft-prove failed. If the tool returns a Docs API error that `insertTableOfContents` is an unknown request, the insert did not run. Hand that error back with the Doc URL. Do not fake a TOC out of normal paragraphs.
+
 ### 2. Non-PHI inline image (local PNG)
 
 Do this only after the `drive.file` re-consent above. The image must be a synthetic diagram with no patient data and no PHI. Do not use an NFRHC diagram or any other PHI-adjacent image here. Those wait on the same BAA confirmation as Doc text in section 3.
@@ -251,6 +289,17 @@ A hosted URL is not a passing prove. Hand back the Doc URL only after the UI sho
 ### 3. NFRHC
 
 After James or Frans confirms the Workspace BAA covers Docs, repeat the same create / `replace_body` / follow-up edit with the NFRHC assessment in a Workspace Doc. That same confirmation is required before an NFRHC or other PHI-adjacent image is inserted. Until that confirmation, leave NFRHC text and images in the GitLab wiki or a non-PHI Drive folder.
+
+## Out of scope / soft later
+
+Not implemented as blocks or helpers:
+
+- Live AutoText page numbers. `set_header_footer` still cannot insert a `PAGE_NUMBER` field. `page_number: true` right-aligns the default segment. Add the number in the Doc UI (Insert → Page numbers) when `pageNumber.liveField` is false.
+- Page break. `insertPageBreak` remains a raw `batch_update_doc` key. There is no page-break block.
+- Horizontal rule.
+- Heading bookmarks and internal links.
+
+File those separately if they should become helpers.
 
 ## Server source
 
