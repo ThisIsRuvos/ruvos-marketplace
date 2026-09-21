@@ -6,23 +6,28 @@ Cursor / Grok Bot **Team Marketplace** for Ruvos plugins.
 
 - `.cursor-plugin/marketplace.json` — marketplace manifest
 - `plugins/<name>/` — one Cursor plugin per folder (Gmail-shaped)
-- `services/google-chat-mcp/` — Ruvos OAuth middle-layer MCP server (FastMCP + Cloud Run)
+- `services/google-chat-mcp/` — Ruvos OAuth middle-layer MCP server for Google Chat (FastMCP + Cloud Run)
+- `services/google-docs-mcp/` — sibling MCP for in-place Google Docs edits (same DCR pattern, Docs API `batchUpdate`)
 
 ## Plugins
 
 | Plugin | Path |
 |--------|------|
 | Ruvos Google Chat | `plugins/ruvos-google-chat/` |
+| Ruvos Google Docs | `plugins/ruvos-google-docs/` |
 
 ## Install (Ruvos)
 
 1. Admin: Dashboard → Plugins → Team Marketplaces → **Import from Repo** → GitHub URL below.
 2. Marketplace Access: All Members. Auto Refresh on.
-3. Customize → install **Ruvos Google Chat** → Connect (OAuth via Ruvos AS; no Google client secret in Cursor).
+3. Customize → install **Ruvos Google Chat** and/or **Ruvos Google Docs** → Connect (OAuth via Ruvos AS; no Google client secret in Cursor).
 
-## Deploy (Google Chat MCP server)
+Google Docs edits the Doc in place (`documents.batchUpdate`). The artifact is the Doc. Scope is `documents` (plus openid and email). Confirm the Workspace BAA covers Docs before NFRHC or other PHI-adjacent text goes into a native Doc; soft-prove a non-PHI sample first. See [`plugins/ruvos-google-docs/README.md`](plugins/ruvos-google-docs/README.md).
 
-See [`services/google-chat-mcp/README.md`](services/google-chat-mcp/README.md) for GCP/Cloud Run checklist.
+## Deploy
+
+- Google Chat MCP: [`services/google-chat-mcp/README.md`](services/google-chat-mcp/README.md)
+- Google Docs MCP: [`services/google-docs-mcp/README.md`](services/google-docs-mcp/README.md) (reuse the Chat Google OAuth client; add Docs scopes and a redirect URI)
 
 ## Repo
 
