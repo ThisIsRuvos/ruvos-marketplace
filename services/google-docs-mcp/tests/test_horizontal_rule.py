@@ -180,7 +180,7 @@ def test_paragraph_compile_does_not_emit_a_horizontal_rule_request() -> None:
             {"type": "paragraph", "text": BELOW},
         ]
     )
-    requests, _inserted = compile_text_run(blocks, insert_at=1)
+    requests, _inserted, _plan = compile_text_run(blocks, insert_at=1)
     assert all("insertHorizontalRule" not in request for request in requests)
     assert any("insertPageBreak" in request for request in requests)
     assert requests[0]["insertText"]["text"] == ABOVE + "\n" + BELOW + "\n"

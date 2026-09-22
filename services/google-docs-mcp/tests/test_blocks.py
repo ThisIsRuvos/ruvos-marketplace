@@ -114,7 +114,7 @@ def test_compile_text_run_styles_headings_and_lists() -> None:
             {"type": "numbered", "items": ["First"]},
         ]
     )
-    requests, inserted = compile_text_run(blocks, insert_at=1)
+    requests, inserted, _plan = compile_text_run(blocks, insert_at=1)
     assert requests[0]["insertText"]["location"]["index"] == 1
     text = requests[0]["insertText"]["text"]
     assert text == "Title\nBody\nOne\nTwo\nFirst\n"
@@ -133,7 +133,7 @@ def test_compile_text_run_styles_headings_and_lists() -> None:
 
 def test_emoji_indexes_use_utf16_code_units() -> None:
     blocks = validate_blocks([{"type": "heading", "level": 1, "text": "A😀"}])
-    requests, inserted = compile_text_run(blocks, insert_at=1)
+    requests, inserted, _plan = compile_text_run(blocks, insert_at=1)
     assert inserted == utf16_len("A😀\n")
     assert inserted == 4
     style = requests[1]["updateParagraphStyle"]["range"]

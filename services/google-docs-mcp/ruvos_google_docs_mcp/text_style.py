@@ -104,6 +104,43 @@ def update_text_style_request(
     }
 
 
+def update_text_style_heading_link_request(
+    start_index: int,
+    end_index: int,
+    heading_id: str,
+    *,
+    label: str = "updateTextStyle",
+) -> dict[str, Any]:
+    """Link a text range to a heading Docs already assigned.
+
+    ``heading_id`` is ``paragraphStyle.headingId`` from ``documents.get``.
+    That property is read-only. This request does not create a bookmark and
+    does not create a named range. ``fields`` is ``link`` only, so a color
+    written earlier on a different range stays put. Docs underlines the
+    linked range and sends the click to that heading.
+    """
+    if isinstance(start_index, bool) or isinstance(end_index, bool):
+        raise TextStyleError(f"{label} indexes must be integers.")
+    if not isinstance(start_index, int) or not isinstance(end_index, int):
+        raise TextStyleError(f"{label} indexes must be integers.")
+    if start_index < 0 or end_index <= start_index:
+        raise TextStyleError(
+            f"{label} range must be non-empty (endIndex is exclusive, UTF-16)."
+        )
+    if not isinstance(heading_id, str) or not heading_id.strip():
+        raise TextStyleError(
+            f"{label} heading id is missing. "
+            "Refusing to invent a bookmark or heading id."
+        )
+    return {
+        "updateTextStyle": {
+            "range": {"startIndex": start_index, "endIndex": end_index},
+            "textStyle": {"link": {"heading": {"id": heading_id}}},
+            "fields": "link",
+        }
+    }
+
+
 def _parse_hex(value: str, label: str) -> dict[str, float]:
     raw = value.strip()
     if raw.startswith("#"):
