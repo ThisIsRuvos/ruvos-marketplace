@@ -138,7 +138,7 @@ def test_heading_compile_does_not_emit_a_toc_request() -> None:
             {"type": "paragraph", "text": NOTE},
         ]
     )
-    requests, _inserted = compile_text_run(blocks, insert_at=1)
+    requests, _inserted, _plan = compile_text_run(blocks, insert_at=1)
     assert all("insertTableOfContents" not in request for request in requests)
     assert requests[0]["insertText"]["text"].startswith(H1)
 

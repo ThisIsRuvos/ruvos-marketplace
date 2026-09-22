@@ -97,7 +97,7 @@ def test_compile_places_content_on_either_side_of_the_break() -> None:
             {"type": "paragraph", "text": AFTER, "color": "#000000"},
         ]
     )
-    requests, inserted = compile_text_run(blocks, insert_at=1)
+    requests, inserted, _plan = compile_text_run(blocks, insert_at=1)
     heading = "Docs MCP page break sample\n"
     before = BEFORE + "\n"
     after = AFTER + "\n"
@@ -152,7 +152,7 @@ def test_consecutive_breaks_and_a_leading_break_shift_later_indexes() -> None:
             {"type": "bullets", "items": ["Next"]},
         ]
     )
-    requests, inserted = compile_text_run(blocks, insert_at=1)
+    requests, inserted, _plan = compile_text_run(blocks, insert_at=1)
     emoji = "A😀\n"
     bullet = "Next\n"
     assert requests[0]["insertText"]["text"] == emoji + bullet

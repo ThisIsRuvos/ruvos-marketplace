@@ -20,11 +20,18 @@ A ``horizontal_rule`` block fails closed. The Docs API Request schema has no
 ``insertHorizontalRule`` field. ``HorizontalRule`` is only a paragraph element
 that ``documents.get`` can return. The line is Insert → Horizontal line in
 the Doc UI. There is no underscore run and no table-border substitute.
+
+A bookmark block fails closed. Discovery has no ``createBookmark`` request.
+``ParagraphStyle.headingId`` is read-only, and ``createNamedRange`` is not a
+jump target. A heading ``anchor`` plus ``links[].heading`` is an in-Doc link:
+after the write, ``documents.get`` supplies the heading id and a follow-up
+``updateTextStyle`` sets ``link.heading``.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, NamedTuple
 
 from ruvos_google_docs_mcp.config import (
     MAX_BLOCKS,
@@ -34,6 +41,7 @@ from ruvos_google_docs_mcp.config import (
 )
 from ruvos_google_docs_mcp.text_style import (
     TextStyleError,
+    update_text_style_heading_link_request,
     update_text_style_request,
 )
 
@@ -128,6 +136,84 @@ _HORIZONTAL_RULE_BLOCK_TYPES = frozenset(
     }
 )
 
+# documents.batchUpdate Request (discovery v1) has createNamedRange and no
+# createBookmark / insertBookmark. Named ranges track indexes for later edits.
+# They are not bookmarks and the Doc UI cannot jump to them. headingId is
+# assigned by Docs when the paragraph style is a heading, and it is read-only.
+NATIVE_BOOKMARK_ERROR = (
+    "Google Docs API cannot insert a bookmark. "
+    "documents.batchUpdate has no createBookmark or insertBookmark field "
+    "(discovery docs.googleapis.com/$discovery/rest?version=v1). "
+    "createNamedRange is not a bookmark and is not a jump target. "
+    "ParagraphStyle.headingId is read-only. "
+    "Use Doc UI Insert → Bookmark for a bookmark. "
+    "To jump to a heading, set anchor on the heading and links[].heading "
+    "on the text. That writes updateTextStyle link.heading after Docs assigns "
+    "the heading id."
+)
+
+_BOOKMARK_BLOCK_TYPES = frozenset(
+    {
+        "bookmark",
+        "bookmarks",
+        "insert_bookmark",
+        "insert-bookmark",
+        "insert bookmark",
+        "create_bookmark",
+        "create-bookmark",
+        "heading_bookmark",
+        "heading-bookmark",
+        "named_range",
+        "named-range",
+        "named range",
+        "create_named_range",
+        "create-named-range",
+    }
+)
+
+BOOKMARK_REQUEST_KEYS = frozenset(
+    {
+        "createBookmark",
+        "insertBookmark",
+        "addBookmark",
+        "createNamedRange",
+        "deleteNamedRange",
+        "replaceNamedRangeContent",
+    }
+)
+
+# Caller name on a heading in this blocks list. Not a Docs bookmark id.
+_ANCHOR_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+# paragraphStyle.headingId from documents.get. Passed through, never minted here.
+_HEADING_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
+
+_HEADING_STYLE_NAMES = frozenset(HEADING_STYLES.values())
+
+
+class HeadingAnchor(NamedTuple):
+    """A heading written in this call, located by its paragraph start index."""
+
+    name: str
+    start_index: int
+
+
+class HeadingLinkSpan(NamedTuple):
+    """A text range that should jump to ``anchor`` once Docs assigns the id."""
+
+    start_index: int
+    end_index: int
+    anchor: str
+
+
+class TextRunPlan(NamedTuple):
+    """Heading anchors and in-Doc links for one compiled text run."""
+
+    anchors: tuple[HeadingAnchor, ...]
+    links: tuple[HeadingLinkSpan, ...]
+
+
+_NO_HEADING_LINKS = TextRunPlan(anchors=(), links=())
+
 
 def utf16_len(text: str) -> int:
     """Docs API indexes count UTF-16 code units, not Python code points."""
@@ -160,6 +246,9 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
             raise BlockError(NATIVE_TOC_ERROR)
         if key in _HORIZONTAL_RULE_BLOCK_TYPES:
             raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
+        if key in _BOOKMARK_BLOCK_TYPES:
+            raise BlockError(NATIVE_BOOKMARK_ERROR)
+        _reject_fake_bookmark_fields(raw, index)
         if key in _PAGE_BREAK_TYPES:
             _reject_page_break_payload(raw, index)
             normalized.append({"type": "page_break"})
@@ -180,20 +269,30 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
 
         if canonical == "heading":
             level = _heading_level(raw.get("level", raw.get("headingLevel")), index)
+            anchor = _normalize_anchor(raw.get("anchor"), index)
             styled = _normalize_styled(
                 raw,
                 label=f"blocks[{index}]",
                 allow_empty=False,
                 allow_spans=True,
+                allow_links=True,
             )
             total_chars += utf16_len(styled["text"])
-            normalized.append({"type": "heading", "level": level, **styled})
+            normalized.append(
+                {"type": "heading", "level": level, "anchor": anchor, **styled}
+            )
         elif canonical == "paragraph":
+            if raw.get("anchor") not in (None, ""):
+                raise BlockError(
+                    f"blocks[{index}].anchor is only valid on a heading. "
+                    "Docs assigns headingId only for a heading paragraph."
+                )
             styled = _normalize_styled(
                 raw,
                 label=f"blocks[{index}]",
                 allow_empty=True,
                 allow_spans=True,
+                allow_links=True,
             )
             total_chars += utf16_len(styled["text"])
             normalized.append({"type": "paragraph", **styled})
@@ -205,11 +304,17 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
             for item_index, item in enumerate(items):
                 label = f"blocks[{index}].items[{item_index}]"
                 if isinstance(item, dict):
+                    if item.get("anchor") not in (None, ""):
+                        raise BlockError(
+                            f"{label}.anchor is only valid on a heading. "
+                            "Docs assigns headingId only for a heading paragraph."
+                        )
                     styled = _normalize_styled(
                         item,
                         label=label,
                         allow_empty=False,
                         allow_spans=True,
+                        allow_links=True,
                     )
                     text = styled["text"]
                     stored: str | dict[str, Any] = styled
@@ -230,6 +335,7 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
 
     if total_chars > MAX_TEXT_CHARS:
         raise BlockError(f"Document text exceeds {MAX_TEXT_CHARS} characters.")
+    _check_heading_anchors(normalized)
     return normalized
 
 
@@ -276,7 +382,7 @@ def compile_text_run(
     blocks: list[dict[str, Any]],
     *,
     insert_at: int,
-) -> tuple[list[dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], int, TextRunPlan]:
     """Build insertText, insertPageBreak, paragraph style, bullet, and updateTextStyle requests.
 
     Text blocks are inserted as one string at ``insert_at``. A ``page_break``
@@ -286,7 +392,12 @@ def compile_text_run(
     account for breaks already inserted. Text-style ranges skip the trailing
     newline and use UTF-16 code units. Phrase spans are applied after the
     block color so the highlight wins on that phrase.
-    Returns ``(requests, utf16_units_inserted)``.
+
+    A link that already names a Docs ``headingId`` is an ``updateTextStyle``
+    in this batch (``link.heading``). A link that names a heading ``anchor``
+    from this call is returned on the plan. The heading id does not exist
+    until after this batch, so the caller reads it and sends a follow-up.
+    Returns ``(requests, utf16_units_inserted, plan)``.
     """
     if insert_at < 1:
         raise BlockError("insert_at must be >= 1.")
@@ -297,6 +408,10 @@ def compile_text_run(
     # Relative UTF-16 ranges inside the inserted string, excluding the newline.
     # Block color is queued before phrase spans so the span overlay wins.
     text_styles: list[tuple[int, int, Any, Any]] = []
+    # Known headingId links can ship in this batch. Anchor links wait for get.
+    known_links: list[tuple[int, int, str]] = []
+    anchor_offsets: list[tuple[str, int]] = []
+    anchor_link_offsets: list[tuple[int, int, str]] = []
     # Offsets in that string where a page break is inserted. Consecutive
     # breaks share an offset; document order is the list order.
     page_breaks: list[int] = []
@@ -307,14 +422,18 @@ def compile_text_run(
         color: Any,
         background: Any,
         spans: list[dict[str, Any]],
+        links: list[dict[str, Any]],
         *,
         named_style: str | None,
+        anchor: str | None,
     ) -> None:
         nonlocal cursor
         start = cursor
         pieces.append(text + "\n")
         if named_style is not None:
             styles.append((start, start + utf16_len(text + "\n"), named_style))
+        if anchor:
+            anchor_offsets.append((anchor, start))
         if text and (color is not None or background is not None):
             text_styles.append((start, start + utf16_len(text), color, background))
         for span in spans:
@@ -328,6 +447,17 @@ def compile_text_run(
                     span["backgroundColor"],
                 )
             )
+        for link in links:
+            rel_start = utf16_len(text[: link["start"]])
+            rel_end = utf16_len(text[: link["end"]])
+            if link.get("headingId"):
+                known_links.append(
+                    (start + rel_start, start + rel_end, link["headingId"])
+                )
+            else:
+                anchor_link_offsets.append(
+                    (start + rel_start, start + rel_end, link["heading"])
+                )
         cursor += utf16_len(text + "\n")
 
     for block in blocks:
@@ -336,6 +466,8 @@ def compile_text_run(
             raise BlockError(NATIVE_TOC_ERROR)
         if block_type in _HORIZONTAL_RULE_BLOCK_TYPES:
             raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
+        if block_type in _BOOKMARK_BLOCK_TYPES:
+            raise BlockError(NATIVE_BOOKMARK_ERROR)
         if block_type == "page_break":
             page_breaks.append(cursor)
             continue
@@ -348,7 +480,9 @@ def compile_text_run(
                     styled["color"],
                     styled["backgroundColor"],
                     styled["spans"],
+                    styled["links"],
                     named_style=None,
+                    anchor=None,
                 )
             styles.append((start, cursor, "NORMAL_TEXT"))
             bullet_ranges.append((start, cursor, _BULLET_PRESETS[block_type]))
@@ -361,12 +495,14 @@ def compile_text_run(
             styled["color"],
             styled["backgroundColor"],
             styled["spans"],
+            styled["links"],
             named_style=named,
+            anchor=block.get("anchor") if block_type == "heading" else None,
         )
 
     text = "".join(pieces)
     if not text and not page_breaks:
-        return [], 0
+        return [], 0, _NO_HEADING_LINKS
 
     requests: list[dict[str, Any]] = []
     if text:
@@ -413,7 +549,63 @@ def compile_text_run(
                 background_color=background,
             )
         )
-    return requests, cursor + PAGE_BREAK_UTF16 * len(page_breaks)
+    for start, end, heading_id in known_links:
+        requests.append(
+            _heading_link_request(
+                insert_at + _shift_start(start, page_breaks),
+                insert_at + _shift_end(end, page_breaks),
+                heading_id,
+            )
+        )
+    plan = TextRunPlan(
+        anchors=tuple(
+            HeadingAnchor(name, insert_at + _shift_start(offset, page_breaks))
+            for name, offset in anchor_offsets
+        ),
+        links=tuple(
+            HeadingLinkSpan(
+                insert_at + _shift_start(start, page_breaks),
+                insert_at + _shift_end(end, page_breaks),
+                anchor,
+            )
+            for start, end, anchor in anchor_link_offsets
+        ),
+    )
+    return requests, cursor + PAGE_BREAK_UTF16 * len(page_breaks), plan
+
+
+def heading_link_requests(
+    document: dict[str, Any],
+    anchors: list[HeadingAnchor] | tuple[HeadingAnchor, ...],
+    links: list[HeadingLinkSpan] | tuple[HeadingLinkSpan, ...],
+) -> list[dict[str, Any]]:
+    """Build ``updateTextStyle`` link.heading requests from a documents.get body.
+
+    ``anchors`` are paragraph start indexes from the write that styled those
+    headings. The id is read from ``paragraphStyle.headingId``. If Docs did
+    not assign one, this raises. It does not mint an id, a bookmark, or a
+    named range.
+    """
+    if not links:
+        raise BlockError("Refusing to call batchUpdate with an empty heading-link list.")
+    needed = {link.anchor for link in links}
+    ids: dict[str, str] = {}
+    for anchor in anchors:
+        if anchor.name not in needed or anchor.name in ids:
+            continue
+        ids[anchor.name] = _heading_id_at(document, anchor.start_index, anchor.name)
+    requests: list[dict[str, Any]] = []
+    for link in links:
+        heading_id = ids.get(link.anchor)
+        if not heading_id:
+            raise BlockError(
+                f"links heading '{link.anchor}' has no headingId. "
+                "Refusing to invent a bookmark or heading id."
+            )
+        requests.append(
+            _heading_link_request(link.start_index, link.end_index, heading_id)
+        )
+    return requests
 
 
 def delete_body_request(end_index: int) -> dict[str, Any] | None:
@@ -648,7 +840,17 @@ def _reject_page_break_payload(raw: dict[str, Any], index: int) -> None:
             f"blocks[{index}] page_break does not take items or rows. "
             "Put that content in the blocks before and after the page break."
         )
-    for field in ("color", "backgroundColor", "highlight", "spans"):
+    for field in (
+        "color",
+        "backgroundColor",
+        "highlight",
+        "spans",
+        "anchor",
+        "links",
+        "bookmark",
+        "bookmarkId",
+        "headingId",
+    ):
         if raw.get(field) not in (None, "", [], {}):
             raise BlockError(
                 f"blocks[{index}] page_break does not take {field}. "
@@ -698,6 +900,7 @@ def _normalize_table(raw: dict[str, Any], index: int) -> dict[str, Any]:
                     label=label,
                     allow_empty=True,
                     allow_spans=False,
+                    allow_links=False,
                 )
                 cleaned_row.append(styled if _has_style(styled) else styled["text"])
             else:
@@ -718,8 +921,9 @@ def _normalize_styled(
     label: str,
     allow_empty: bool,
     allow_spans: bool,
+    allow_links: bool,
 ) -> dict[str, Any]:
-    """Read text plus optional foreground, highlight, and phrase spans."""
+    """Read text plus optional foreground, highlight, phrase spans, and heading links."""
     text = _require_text(raw.get("text"), 0, allow_empty=allow_empty, label=f"{label}.text")
     try:
         color = _optional_rgb(raw, "color", label)
@@ -729,15 +933,21 @@ def _normalize_styled(
             if allow_spans
             else _reject_spans(raw, label)
         )
+        links = (
+            _normalize_links(raw.get("links"), text, label)
+            if allow_links
+            else _reject_links(raw, label)
+        )
     except TextStyleError as exc:
         raise BlockError(str(exc)) from exc
-    if not text and (color is not None or background is not None or spans):
-        raise BlockError(f"{label} has color or highlight but no text to style.")
+    if not text and (color is not None or background is not None or spans or links):
+        raise BlockError(f"{label} has color, highlight, or a link but no text to style.")
     return {
         "text": text,
         "color": color,
         "backgroundColor": background,
         "spans": spans,
+        "links": links,
     }
 
 
@@ -772,6 +982,182 @@ def _reject_spans(raw: dict[str, Any], label: str) -> list[dict[str, Any]]:
             "or highlight a phrase on a paragraph."
         )
     return []
+
+
+def _reject_links(raw: dict[str, Any], label: str) -> list[dict[str, Any]]:
+    links = raw.get("links")
+    if links:
+        raise BlockError(
+            f"{label} does not take links. "
+            "Put the internal heading link on a heading, paragraph, or list item."
+        )
+    return []
+
+
+def _reject_fake_bookmark_fields(raw: dict[str, Any], index: int) -> None:
+    """A bookmark id or named range on a block is not a heading jump."""
+    for field in ("bookmark", "bookmarkId", "namedRange", "namedRangeId"):
+        if raw.get(field) not in (None, "", [], {}):
+            raise BlockError(NATIVE_BOOKMARK_ERROR)
+
+
+def _normalize_anchor(value: Any, index: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or _ANCHOR_RE.fullmatch(value) is None:
+        raise BlockError(
+            f"blocks[{index}].anchor must be 1–64 characters, start with a letter, "
+            "and use only letters, digits, underscore, or hyphen. "
+            "It names a heading in this blocks list. "
+            "It is not a Docs bookmark and not a headingId."
+        )
+    return value
+
+
+def _check_heading_anchors(blocks: list[dict[str, Any]]) -> None:
+    seen: set[str] = set()
+    for block in blocks:
+        if block.get("type") != "heading":
+            continue
+        name = block.get("anchor")
+        if not name:
+            continue
+        if name in seen:
+            raise BlockError(
+                f"anchor '{name}' is used on more than one heading. "
+                "Each anchor in a blocks list must be unique."
+            )
+        seen.add(name)
+    for block in blocks:
+        for link in _links_in_block(block):
+            target = link.get("heading")
+            if target and target not in seen:
+                raise BlockError(
+                    f"links heading '{target}' does not match an anchor on a heading "
+                    "in this blocks list. Set anchor on that heading, or pass headingId "
+                    "from get_doc for a heading that is already in the Doc."
+                )
+
+
+def _links_in_block(block: dict[str, Any]) -> list[dict[str, Any]]:
+    if block.get("type") in ("heading", "paragraph"):
+        return list(block.get("links") or [])
+    if block.get("type") in ("bullets", "numbered"):
+        found: list[dict[str, Any]] = []
+        for item in block.get("items") or []:
+            if isinstance(item, dict):
+                found.extend(item.get("links") or [])
+        return found
+    return []
+
+
+def _normalize_links(
+    raw_links: Any,
+    text: str,
+    label: str,
+) -> list[dict[str, Any]]:
+    if raw_links is None:
+        return []
+    if not isinstance(raw_links, list):
+        raise BlockError(f"{label}.links must be a list.")
+    links: list[dict[str, Any]] = []
+    occupied: list[tuple[int, int]] = []
+    for link_index, link in enumerate(raw_links):
+        link_label = f"{label}.links[{link_index}]"
+        if not isinstance(link, dict):
+            raise BlockError(f"{link_label} must be an object.")
+        for banned in ("url", "href", "bookmark", "bookmarkId", "namedRange"):
+            if link.get(banned) not in (None, "", [], {}):
+                if banned in ("bookmark", "bookmarkId", "namedRange"):
+                    raise BlockError(NATIVE_BOOKMARK_ERROR)
+                raise BlockError(
+                    f"{link_label} does not take a URL. "
+                    "External links are out of scope. "
+                    "Pass heading (an anchor on a heading in this blocks list) "
+                    "or headingId (the read-only id from get_doc)."
+                )
+        phrase = link.get("text")
+        if not isinstance(phrase, str) or phrase == "":
+            raise BlockError(f"{link_label}.text must be a non-empty string.")
+        if "\n" in phrase or "\r" in phrase:
+            raise BlockError(
+                f"{link_label}.text must be a phrase inside the block, not a new line."
+            )
+        heading = link.get("heading")
+        heading_id = link.get("headingId")
+        has_heading = heading is not None
+        has_id = heading_id is not None
+        if has_heading == has_id:
+            raise BlockError(
+                f"{link_label} needs heading or headingId, and not both. "
+                "heading is an anchor on a heading in this blocks list. "
+                "headingId is paragraphStyle.headingId from get_doc."
+            )
+        if has_heading and (
+            not isinstance(heading, str) or _ANCHOR_RE.fullmatch(heading) is None
+        ):
+            raise BlockError(
+                f"{link_label}.heading must be the anchor name of a heading "
+                "in this blocks list, not a bookmark id."
+            )
+        if has_id and (
+            not isinstance(heading_id, str) or _HEADING_ID_RE.fullmatch(heading_id) is None
+        ):
+            raise BlockError(
+                f"{link_label}.headingId must be the heading id Docs already assigned. "
+                "This server does not mint heading ids."
+            )
+        start = text.find(phrase)
+        if start < 0:
+            raise BlockError(f"{link_label}.text was not found in the block text.")
+        end = start + len(phrase)
+        for prev_start, prev_end in occupied:
+            if start < prev_end and end > prev_start:
+                raise BlockError(f"{link_label} overlaps another link.")
+        occupied.append((start, end))
+        stored: dict[str, Any] = {
+            "text": phrase,
+            "start": start,
+            "end": end,
+            "heading": heading if has_heading else None,
+            "headingId": heading_id if has_id else None,
+        }
+        links.append(stored)
+    return links
+
+
+def _heading_id_at(document: dict[str, Any], index: int, name: str) -> str:
+    """Read the read-only headingId of the body paragraph that contains ``index``."""
+    matches: list[dict[str, Any]] = []
+    for element in (document.get("body") or {}).get("content") or []:
+        if "paragraph" not in element:
+            continue
+        start = element.get("startIndex")
+        end = element.get("endIndex")
+        if not isinstance(start, int) or not isinstance(end, int):
+            continue
+        if start <= index < end:
+            matches.append(element)
+    if len(matches) != 1:
+        raise BlockError(
+            f"Heading anchor '{name}' was not found at index {index}. "
+            "Refusing to invent a bookmark or heading id."
+        )
+    style = (matches[0].get("paragraph") or {}).get("paragraphStyle") or {}
+    named = style.get("namedStyleType") or ""
+    heading_id = style.get("headingId")
+    if named not in _HEADING_STYLE_NAMES:
+        raise BlockError(
+            f"Heading anchor '{name}' is not a heading paragraph. "
+            "Refusing to invent a bookmark or heading id."
+        )
+    if not isinstance(heading_id, str) or not heading_id.strip():
+        raise BlockError(
+            f"Google Docs did not assign a headingId for anchor '{name}'. "
+            "headingId is read-only and is not something this server can set. "
+            "Refusing to invent an anchor. Confirm the paragraph is a heading in the Doc UI."
+        )
+    return heading_id
 
 
 def _normalize_spans(
@@ -822,12 +1208,19 @@ def _normalize_spans(
 
 def _as_styled(value: str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(value, str):
-        return {"text": value, "color": None, "backgroundColor": None, "spans": []}
+        return {
+            "text": value,
+            "color": None,
+            "backgroundColor": None,
+            "spans": [],
+            "links": [],
+        }
     return {
         "text": value["text"],
         "color": value.get("color"),
         "backgroundColor": value.get("backgroundColor"),
         "spans": value.get("spans") or [],
+        "links": value.get("links") or [],
     }
 
 
@@ -868,6 +1261,13 @@ def _text_style_request(
             bold=bold,
             label=label,
         )
+    except TextStyleError as exc:
+        raise BlockError(str(exc)) from exc
+
+
+def _heading_link_request(start: int, end: int, heading_id: str) -> dict[str, Any]:
+    try:
+        return update_text_style_heading_link_request(start, end, heading_id)
     except TextStyleError as exc:
         raise BlockError(str(exc)) from exc
 
@@ -963,6 +1363,8 @@ def _outline_from_body(document: dict[str, Any]) -> list[dict[str, Any]]:
                     list_buffer = {"type": kind, "items": []}
                 if text:
                     list_buffer["items"].append(text)
+                for link in _paragraph_heading_links(paragraph):
+                    list_buffer.setdefault("headingLinks", []).append(link)
                 continue
             flush_list()
             if not text and not outline:
@@ -971,10 +1373,10 @@ def _outline_from_body(document: dict[str, Any]) -> list[dict[str, Any]]:
             named = (paragraph.get("paragraphStyle") or {}).get("namedStyleType") or ""
             if named in HEADING_STYLES.values() and text:
                 level = int(named.rsplit("_", 1)[1])
-                outline.append({"type": "heading", "level": level, "text": text})
+                outline.append(_outline_text_block("heading", text, paragraph, level=level))
             elif text or outline:
                 if text:
-                    outline.append({"type": "paragraph", "text": text})
+                    outline.append(_outline_text_block("paragraph", text, paragraph))
             continue
         if "table" in element:
             flush_list()
@@ -1021,6 +1423,47 @@ def _paragraph_has_horizontal_rule(paragraph: dict[str, Any]) -> bool:
         if isinstance(element, dict) and "horizontalRule" in element:
             return True
     return False
+
+
+def _outline_text_block(
+    block_type: str,
+    text: str,
+    paragraph: dict[str, Any],
+    *,
+    level: int | None = None,
+) -> dict[str, Any]:
+    block: dict[str, Any] = {"type": block_type, "text": text}
+    if level is not None:
+        block["level"] = level
+    if block_type == "heading":
+        heading_id = (paragraph.get("paragraphStyle") or {}).get("headingId")
+        if isinstance(heading_id, str) and heading_id:
+            block["headingId"] = heading_id
+    links = _paragraph_heading_links(paragraph)
+    if links:
+        block["headingLinks"] = links
+    return block
+
+
+def _paragraph_heading_links(paragraph: dict[str, Any]) -> list[dict[str, str]]:
+    """Read heading targets already stored on text runs. Does not create them."""
+    found: list[dict[str, str]] = []
+    for element in paragraph.get("elements") or []:
+        if not isinstance(element, dict):
+            continue
+        text_run = element.get("textRun") or {}
+        content = text_run.get("content")
+        if not isinstance(content, str):
+            continue
+        phrase = content.strip("\n")
+        if not phrase:
+            continue
+        link = (text_run.get("textStyle") or {}).get("link") or {}
+        heading = link.get("heading") if isinstance(link.get("heading"), dict) else {}
+        heading_id = heading.get("id") or link.get("headingId")
+        if isinstance(heading_id, str) and heading_id:
+            found.append({"text": phrase, "headingId": heading_id})
+    return found
 
 
 def _paragraph_plain_text(paragraph: dict[str, Any]) -> str:

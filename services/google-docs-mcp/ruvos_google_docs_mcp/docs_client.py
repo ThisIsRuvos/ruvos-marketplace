@@ -17,15 +17,20 @@ import httpx
 
 from ruvos_google_docs_mcp.auth import redact_sensitive_text
 from ruvos_google_docs_mcp.blocks import (
+    BOOKMARK_REQUEST_KEYS,
+    NATIVE_BOOKMARK_ERROR,
     NATIVE_HORIZONTAL_RULE_ERROR,
     NATIVE_TOC_ERROR,
     BlockError,
+    HeadingAnchor,
+    HeadingLinkSpan,
     body_end_index,
     build_cell_fill_requests,
     compile_text_run,
     delete_body_request,
     document_url,
     find_table_element,
+    heading_link_requests,
     insert_table_request,
     segment_blocks,
     summarize_document,
@@ -72,8 +77,11 @@ _DOC_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 # (rgbColor floats 0–1). Structured blocks compile to that key; it was already
 # allowlisted for header bold. A page_break block compiles to insertPageBreak,
 # which is already on this list. insertHorizontalRule is intentionally absent:
-# the Docs API Request schema has no such field. Unknown keys are rejected so
-# this cannot become a file-upload proxy.
+# the Docs API Request schema has no such field. createNamedRange and
+# createBookmark are absent too: a named range is not a heading bookmark,
+# and discovery has no bookmark request. Heading jumps reuse updateTextStyle
+# link.heading. Unknown keys are rejected so this cannot become a file-upload
+# proxy.
 ALLOWED_BATCH_REQUESTS = frozenset(
     {
         "insertText",
@@ -157,6 +165,8 @@ def validate_batch_requests(requests: Any) -> list[dict[str, Any]]:
             raise BlockError(NATIVE_TOC_ERROR)
         if key == "insertHorizontalRule":
             raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
+        if key in BOOKMARK_REQUEST_KEYS:
+            raise BlockError(NATIVE_BOOKMARK_ERROR)
         if key not in ALLOWED_BATCH_REQUESTS:
             raise BlockError(
                 f"requests[{index}] uses unsupported request '{key}'. "
@@ -252,6 +262,13 @@ async def apply_structured_body(
     A ``toc`` block fails in ``validate_blocks`` before any Docs API call.
     A ``horizontal_rule`` block fails the same way. The Docs API cannot insert
     one, so this path does not emit ``insertHorizontalRule``.
+
+    A bookmark block fails the same way. There is no ``createBookmark`` request
+    and this path does not emit ``createNamedRange``. A heading ``anchor`` with
+    ``links[].heading`` is applied after the body write: ``documents.get``
+    returns the read-only ``headingId``, then one ``updateTextStyle`` sets
+    ``link.heading``. A ``links[].headingId`` that the caller already read is
+    part of the text batch.
     """
     if isinstance(mode, str):
         mode = mode.strip().lower()
@@ -268,10 +285,14 @@ async def apply_structured_body(
     # Used to tell the table we just inserted from a pre-existing one when
     # Docs places the new table at a shifted index.
     prior_table_starts = table_start_indexes(document)
+    pending_anchors: list[HeadingAnchor] = []
+    pending_links: list[HeadingLinkSpan] = []
 
     for kind, payload in segment_blocks(normalized):
         if kind == "text":
-            text_requests, inserted = compile_text_run(payload, insert_at=cursor)
+            text_requests, inserted, plan = compile_text_run(payload, insert_at=cursor)
+            pending_anchors.extend(plan.anchors)
+            pending_links.extend(plan.links)
             batch: list[dict[str, Any]] = []
             if pending_delete is not None:
                 batch.append(pending_delete)
@@ -334,6 +355,14 @@ async def apply_structured_body(
         )
 
     updated = await get_document(access_token, document_id, timeout=timeout)
+    if pending_links:
+        # Heading ids exist only after the paragraph style is stored. Read
+        # them. Do not mint a bookmark or a named range in their place.
+        link_batch = heading_link_requests(updated, pending_anchors, pending_links)
+        await batch_update_document(
+            access_token, document_id, link_batch, timeout=timeout
+        )
+        updated = await get_document(access_token, document_id, timeout=timeout)
     summary = summarize_document(updated)
     summary["mode"] = mode
     summary["message"] = IN_PLACE_NOTE

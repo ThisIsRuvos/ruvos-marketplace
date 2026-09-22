@@ -60,7 +60,7 @@ def test_update_text_style_already_allowlisted() -> None:
 
 def test_soft_prove_navy_heading_black_body_one_highlighted_phrase() -> None:
     blocks = validate_blocks(COLOR_SAMPLE)
-    requests, _inserted = compile_text_run(blocks, insert_at=1)
+    requests, _inserted, _plan = compile_text_run(blocks, insert_at=1)
     styles = [request["updateTextStyle"] for request in requests if "updateTextStyle" in request]
     assert len(styles) == 3
 
@@ -110,7 +110,7 @@ def test_phrase_index_uses_utf16_when_emoji_precedes_it() -> None:
             }
         ]
     )
-    requests, _inserted = compile_text_run(blocks, insert_at=1)
+    requests, _inserted, _plan = compile_text_run(blocks, insert_at=1)
     highlight = next(
         request["updateTextStyle"] for request in requests if "updateTextStyle" in request
     )
@@ -143,7 +143,7 @@ def test_highlight_alias_and_list_item_and_table_cell() -> None:
     )
     assert blocks[0]["backgroundColor"] == parse_rgb(HIGHLIGHT, label="highlight")
     assert blocks[0]["color"] is None
-    requests, _inserted = compile_text_run(blocks[:2], insert_at=1)
+    requests, _inserted, _plan = compile_text_run(blocks[:2], insert_at=1)
     paints = [request["updateTextStyle"] for request in requests if "updateTextStyle" in request]
     assert paints[0]["fields"] == "backgroundColor"
     assert paints[0]["range"]["endIndex"] - paints[0]["range"]["startIndex"] == utf16_len("See this")
@@ -277,7 +277,7 @@ async def test_replace_body_batch_includes_compiled_colors(
         mode="replace",
     )
 
-    compiled, _inserted = compile_text_run(validate_blocks(COLOR_SAMPLE), insert_at=1)
+    compiled, _inserted, _plan = compile_text_run(validate_blocks(COLOR_SAMPLE), insert_at=1)
     assert batches[0] == compiled
     paints = [request for request in batches[0] if "updateTextStyle" in request]
     assert len(paints) == 3
