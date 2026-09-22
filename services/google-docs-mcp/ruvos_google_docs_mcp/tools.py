@@ -37,7 +37,9 @@ CREATE_DOC_DESCRIPTION = (
     "Create a blank Google Doc owned by the authenticated user and return its "
     "documentId and docs.google.com URL. Optionally write the initial body in the "
     "same call by passing structured blocks (heading H1–H3, paragraph, bullets, "
-    "numbered, table). A toc block is rejected: the Google Docs API cannot "
+    "numbered, table, page_break). page_break compiles to insertPageBreak "
+    "(the page break and the newline Docs inserts after it). "
+    "A toc block is rejected: the Google Docs API cannot "
     "insert a native TOC. Write the headings, then use Doc UI "
     "Insert → Table of contents. "
     "Optional color (foreground) and backgroundColor or highlight "
@@ -50,7 +52,8 @@ CREATE_DOC_DESCRIPTION = (
 
 GET_DOC_DESCRIPTION = (
     "Read a Google Doc by documentId or docs.google.com URL. Returns the title, "
-    "URL, plain text, and an outline of headings, paragraphs, lists, and tables. "
+    "URL, plain text, and an outline of headings, paragraphs, lists, tables, and "
+    "page breaks. "
     "If a table of contents was added in the Doc UI, the outline includes "
     "{type: toc, entries: [...]} from that element. This tool does not insert one. "
     "The outline is the document body only. Headers and footers "
@@ -66,6 +69,8 @@ REPLACE_BODY_DESCRIPTION = (
     "{type: paragraph, text, color?, backgroundColor?, spans?}, "
     "{type: bullets|numbered, items: [text or {text, color?, backgroundColor?, spans?}]}, "
     "{type: table, header: true, rows: [[cell or {text, color?, backgroundColor?}, ...], ...]}. "
+    "{type: page_break} compiles to insertPageBreak between the surrounding blocks "
+    "(aliases pagebreak, page-break, insert_page_break). "
     "{type: toc} fails closed. The Google Docs API cannot insert a native TOC. "
     "Write headings here, then use Doc UI Insert → Table of contents. "
     "color is foreground. backgroundColor (alias highlight) is a character highlight, "
@@ -96,7 +101,7 @@ INSERT_IMAGE_DESCRIPTION = (
 BATCH_UPDATE_DOC_DESCRIPTION = (
     "Apply raw Google Docs documents.batchUpdate requests to an existing documentId "
     "in place (insertText, updateTextStyle, updateParagraphStyle, createParagraphBullets, "
-    "insertTable, replaceAllText, createHeader, createFooter, and other allowed edits). "
+    "insertTable, insertPageBreak, replaceAllText, createHeader, createFooter, and other allowed edits). "
     "insertTableOfContents is rejected: the Google Docs API cannot insert a native TOC. "
     "Write headings with create_doc or replace_body, then use Doc UI "
     "Insert → Table of contents. "

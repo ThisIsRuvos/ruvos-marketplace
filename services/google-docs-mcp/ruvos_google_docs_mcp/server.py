@@ -26,6 +26,7 @@ def create_app(settings: Settings | None = None) -> FastMCP:
             "Create and edit Google Docs in place for the authenticated user via the "
             "Docs API (documents.batchUpdate). Use create_doc to mint a Doc, "
             "replace_body for headings (H1–H3), bullets, numbered lists, tables, "
+            "page breaks (page_break block → insertPageBreak), "
             "optional text color and highlight (updateTextStyle RGB 0–1, including "
             "one highlighted phrase), and full body replace, set_header_footer for "
             "default vs first-page header "
