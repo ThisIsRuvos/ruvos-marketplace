@@ -23,7 +23,7 @@ Docs scopes are **not** added to the Chat Connect consent. `https://www.googleap
 |------|----------|-------------|
 | `create_doc` | `documents.create`, then `batchUpdate` if `blocks` is set | Create a Doc; return `documentId` + URL |
 | `get_doc` | `documents.get` | Title, URL, plain text, body outline. Headers and footers are omitted |
-| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, optional text color and highlight. `{type: toc}` fails closed |
+| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, page breaks (`insertPageBreak`), optional text color and highlight. `{type: toc}` fails closed |
 | `insert_toc` | none | Fails closed. The Docs API cannot insert a native table of contents |
 | `set_header_footer` | `documents.batchUpdate` | Default vs first-page header/footer text, optional page-number slot |
 | `batch_update_doc` | `documents.batchUpdate` | Raw allowed requests on the same `documentId` (follow-up edit) |
@@ -35,7 +35,15 @@ Tables are inserted in their own `batchUpdate`, then cell text is written from a
 
 `set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. Headers and footers use the `documents` scope only.
 
-`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertTableOfContents` is rejected: the Docs API returns HTTP 400 for that unknown name. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `insertPageBreak`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertPageBreak` was already on that list; a `page_break` block now compiles to it. `insertTableOfContents` is rejected: the Docs API returns HTTP 400 for that unknown name. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+
+### Page break
+
+`{"type": "page_break"}` on `create_doc` or `replace_body` becomes one `insertPageBreak` at the block boundary. Aliases are `pagebreak`, `page-break`, and `insert_page_break`. The block does not take text, items, or color. Put the words in the blocks before and after it.
+
+The Docs API inserts a page break followed by a newline, so the break occupies two UTF-16 units. The compiler inserts the surrounding text first, then the break, and shifts later style ranges by those two units per break. A later table in the same call starts after that. No new OAuth scope. No Apps Script. No re-consent.
+
+`get_doc` reports a page break already in the body as `{"type": "page_break"}`. Confirm the new page in the Doc UI. Soft-prove steps are in the plugin README: non-PHI text before the break and non-PHI text after it.
 
 ### Text color
 
@@ -70,7 +78,6 @@ These are not first-class blocks or helpers:
 | Item | Status |
 |------|--------|
 | Live AutoText page number | Still the documented limit on `set_header_footer`. `page_number: true` right-aligns the segment. The Docs API cannot insert a new `PAGE_NUMBER` field. |
-| Page break | `insertPageBreak` stays a raw `batch_update_doc` key. There is no `page_break` block. |
 | Horizontal rule | Not implemented. |
 | Heading bookmarks and internal links | Not implemented. |
 
@@ -213,9 +220,9 @@ curl -s https://google-docs-mcp.ruvos.com/health
 curl -s https://google-docs-mcp.ruvos.com/.well-known/oauth-authorization-server | jq .
 ```
 
-Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local non-PHI PNG via `insert_image` and a table of contents via `insert_toc` or a `toc` block. NFRHC text and PHI-adjacent images wait on the same BAA confirmation in the plugin README. Annie confirms the follow-up edit, the visible PNG, and the TOC headings in the Doc UI. The prove-out artifact is that Doc.
+Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local non-PHI PNG via `insert_image`, a page break via a `page_break` block (content before and after; the UI shows a new page), and headings via MCP followed by Doc UI Insert → Table of contents. `{type: toc}` and `insert_toc` fail closed. NFRHC text and PHI-adjacent images wait on the same BAA confirmation in the plugin README. Annie confirms the follow-up edit, the visible PNG, the page break, and the TOC headings in the Doc UI. The prove-out artifact is that Doc.
 
-Redeploy this Cloud Run service after merge so `insert_toc` and the `toc` block are live. Table of contents does not change OAuth scopes and does not need a reconnect. Sync the GitHub marketplace copy when the plugin README, tools, or scopes change. The redeploy and the marketplace sync are Eng follow-ups.
+Redeploy this Cloud Run service after merge so the `page_break` block is live. Page breaks do not change OAuth scopes and do not need a reconnect. Sync the GitHub marketplace copy when the plugin README, tools, or scopes change. The redeploy and the marketplace sync are Eng follow-ups. Do not deploy from the merge request.
 
 ### Image limits
 

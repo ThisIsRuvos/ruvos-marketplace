@@ -1,11 +1,16 @@
 """Structured Google Doc blocks compiled to Docs API batchUpdate requests.
 
 The deliverable is always a Google Doc edited in place. Callers pass headings,
-paragraphs, lists, and tables — not HTML, Word, or a markdown file upload.
+paragraphs, lists, tables, and page breaks — not HTML, Word, or a markdown
+file upload.
 
 Optional ``color`` (foreground) and ``backgroundColor`` / ``highlight`` compile
 to ``updateTextStyle`` RGB. Phrase ``spans`` are matched in the block text;
 the compiler computes UTF-16 indexes.
+
+A ``page_break`` block compiles to ``insertPageBreak``. The Docs API inserts
+a page break and a following newline (two UTF-16 units). Later blocks start
+after that newline.
 
 A ``toc`` block fails closed. The Docs API has no ``batchUpdate`` field that
 inserts a native table of contents. Headings are written here; the TOC is
@@ -58,6 +63,18 @@ _BULLET_PRESETS = {
     "numbered": "NUMBERED_DECIMAL_ALPHA_ROMAN",
 }
 
+# insertPageBreak inserts a page-break element and the newline that follows it.
+PAGE_BREAK_UTF16 = 2
+
+_PAGE_BREAK_TYPES = {
+    "page_break": "page_break",
+    "pagebreak": "page_break",
+    "page-break": "page_break",
+    "page break": "page_break",
+    "insert_page_break": "page_break",
+    "insertpagebreak": "page_break",
+}
+
 
 class BlockError(ValueError):
     """Raised when structured blocks cannot be compiled to a Docs edit."""
@@ -104,16 +121,20 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
         if key in _REJECTED_TYPES:
             raise BlockError(
                 "HTML, Word/.docx, and raw markdown are not a deliverable. "
-                "Pass structured blocks (heading, paragraph, bullets, numbered, table) "
-                "so documents.batchUpdate edits the Google Doc in place."
+                "Pass structured blocks (heading, paragraph, bullets, numbered, table, "
+                "page_break) so documents.batchUpdate edits the Google Doc in place."
             )
         if key in _TOC_BLOCK_TYPES:
             raise BlockError(NATIVE_TOC_ERROR)
+        if key in _PAGE_BREAK_TYPES:
+            _reject_page_break_payload(raw, index)
+            normalized.append({"type": "page_break"})
+            continue
         canonical = _TEXT_TYPES.get(key)
         if canonical is None and key != "table":
             raise BlockError(
                 f"blocks[{index}].type '{block_type}' is not supported. "
-                "Use heading, paragraph, bullets, numbered, or table."
+                "Use heading, paragraph, bullets, numbered, table, or page_break."
             )
         if key == "table":
             table = _normalize_table(raw, index)
@@ -203,17 +224,32 @@ def segment_blocks(
     return segments
 
 
+def insert_page_break_request(*, index: int) -> dict[str, Any]:
+    """Build an ``insertPageBreak`` at a body index.
+
+    The Docs API inserts a page break followed by a newline, so the next body
+    index is ``index + PAGE_BREAK_UTF16``. The index must sit inside an
+    existing paragraph (the compiler places it at a block boundary).
+    """
+    if isinstance(index, bool) or not isinstance(index, int) or index < 1:
+        raise BlockError("insertPageBreak index must be an integer >= 1.")
+    return {"insertPageBreak": {"location": {"index": index}}}
+
+
 def compile_text_run(
     blocks: list[dict[str, Any]],
     *,
     insert_at: int,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Build insertText, paragraph style, bullet, and updateTextStyle requests.
+    """Build insertText, insertPageBreak, paragraph style, bullet, and updateTextStyle requests.
 
-    Indexes assume ``blocks`` are inserted as one string at ``insert_at`` and
-    that no earlier request in the same batch shifts that index. Text-style
-    ranges skip the trailing newline and use UTF-16 code units. Phrase spans
-    are applied after the block color so the highlight wins on that phrase.
+    Text blocks are inserted as one string at ``insert_at``. A ``page_break``
+    is not a character in that string (a form feed would be stripped). After
+    the insertText, ``insertPageBreak`` requests run in document order. Each
+    one consumes ``PAGE_BREAK_UTF16`` units, and later breaks and style ranges
+    account for breaks already inserted. Text-style ranges skip the trailing
+    newline and use UTF-16 code units. Phrase spans are applied after the
+    block color so the highlight wins on that phrase.
     Returns ``(requests, utf16_units_inserted)``.
     """
     if insert_at < 1:
@@ -225,6 +261,9 @@ def compile_text_run(
     # Relative UTF-16 ranges inside the inserted string, excluding the newline.
     # Block color is queued before phrase spans so the span overlay wins.
     text_styles: list[tuple[int, int, Any, Any]] = []
+    # Offsets in that string where a page break is inserted. Consecutive
+    # breaks share an offset; document order is the list order.
+    page_breaks: list[int] = []
     cursor = 0
 
     def emit_line(
@@ -259,6 +298,9 @@ def compile_text_run(
         block_type = block["type"]
         if block_type in _TOC_BLOCK_TYPES:
             raise BlockError(NATIVE_TOC_ERROR)
+        if block_type == "page_break":
+            page_breaks.append(cursor)
+            continue
         if block_type in _BULLET_PRESETS:
             start = cursor
             for item in block["items"]:
@@ -285,26 +327,40 @@ def compile_text_run(
         )
 
     text = "".join(pieces)
-    if not text:
+    if not text and not page_breaks:
         return [], 0
 
-    requests: list[dict[str, Any]] = [
-        {
-            "insertText": {
-                "location": {"index": insert_at},
-                "text": text,
+    requests: list[dict[str, Any]] = []
+    if text:
+        requests.append(
+            {
+                "insertText": {
+                    "location": {"index": insert_at},
+                    "text": text,
+                }
             }
-        }
-    ]
+        )
+    for prior, offset in enumerate(page_breaks):
+        requests.append(
+            insert_page_break_request(
+                index=insert_at + offset + PAGE_BREAK_UTF16 * prior
+            )
+        )
     for start, end, style in styles:
-        requests.append(_paragraph_style_request(insert_at + start, insert_at + end, style))
+        requests.append(
+            _paragraph_style_request(
+                insert_at + _shift_start(start, page_breaks),
+                insert_at + _shift_end(end, page_breaks),
+                style,
+            )
+        )
     for start, end, preset in bullet_ranges:
         requests.append(
             {
                 "createParagraphBullets": {
                     "range": {
-                        "startIndex": insert_at + start,
-                        "endIndex": insert_at + end,
+                        "startIndex": insert_at + _shift_start(start, page_breaks),
+                        "endIndex": insert_at + _shift_end(end, page_breaks),
                     },
                     "bulletPreset": preset,
                 }
@@ -313,13 +369,13 @@ def compile_text_run(
     for start, end, color, background in text_styles:
         requests.append(
             _text_style_request(
-                insert_at + start,
-                insert_at + end,
+                insert_at + _shift_start(start, page_breaks),
+                insert_at + _shift_end(end, page_breaks),
                 color=color,
                 background_color=background,
             )
         )
-    return requests, cursor
+    return requests, cursor + PAGE_BREAK_UTF16 * len(page_breaks)
 
 
 def delete_body_request(end_index: int) -> dict[str, Any] | None:
@@ -490,7 +546,7 @@ OUTLINE_BODY_NOTE = (
 
 
 def summarize_document(document: dict[str, Any]) -> dict[str, Any]:
-    """Return a compact body outline (headings, paragraphs, lists, tables, TOC) plus plain text.
+    """Return a compact body outline (headings, paragraphs, lists, tables, page breaks, TOC) plus plain text.
 
     Header and footer segments are not walked. get_doc callers that need them
     should read the Doc in the browser, or call set_header_footer.
@@ -529,6 +585,37 @@ def summarize_document(document: dict[str, Any]) -> dict[str, Any]:
 
 def document_url(document_id: str) -> str:
     return f"https://docs.google.com/document/d/{document_id}/edit"
+
+
+def _shift_start(offset: int, page_breaks: list[int]) -> int:
+    """Text offset after page breaks, including a break that starts at ``offset``."""
+    return offset + PAGE_BREAK_UTF16 * sum(1 for point in page_breaks if point <= offset)
+
+
+def _shift_end(offset: int, page_breaks: list[int]) -> int:
+    """Exclusive end after page breaks. A break at ``offset`` does not extend it."""
+    return offset + PAGE_BREAK_UTF16 * sum(1 for point in page_breaks if point < offset)
+
+
+def _reject_page_break_payload(raw: dict[str, Any], index: int) -> None:
+    """A page break is a location, not a text block. Dropping text would hide a write."""
+    text = raw.get("text")
+    if text not in (None, "") and (not isinstance(text, str) or text.strip()):
+        raise BlockError(
+            f"blocks[{index}] page_break does not take text. "
+            "Put that content in the blocks before and after the page break."
+        )
+    if raw.get("items") or raw.get("rows"):
+        raise BlockError(
+            f"blocks[{index}] page_break does not take items or rows. "
+            "Put that content in the blocks before and after the page break."
+        )
+    for field in ("color", "backgroundColor", "highlight", "spans"):
+        if raw.get(field) not in (None, "", [], {}):
+            raise BlockError(
+                f"blocks[{index}] page_break does not take {field}. "
+                "Style the blocks before and after the page break."
+            )
 
 
 def _paragraph_style_request(start: int, end: int, named_style: str) -> dict[str, Any]:
@@ -819,6 +906,9 @@ def _outline_from_body(document: dict[str, Any]) -> list[dict[str, Any]]:
     for element in (document.get("body") or {}).get("content") or []:
         if "paragraph" in element:
             paragraph = element["paragraph"]
+            if _paragraph_has_page_break(paragraph):
+                flush_list()
+                outline.append({"type": "page_break"})
             text = _paragraph_plain_text(paragraph)
             bullet = paragraph.get("bullet")
             if isinstance(bullet, dict) and bullet.get("listId"):
@@ -876,6 +966,13 @@ def _toc_entries(toc: dict[str, Any]) -> list[str]:
         if text:
             entries.append(text)
     return entries
+
+
+def _paragraph_has_page_break(paragraph: dict[str, Any]) -> bool:
+    for element in paragraph.get("elements") or []:
+        if isinstance(element, dict) and "pageBreak" in element:
+            return True
+    return False
 
 
 def _paragraph_plain_text(paragraph: dict[str, Any]) -> str:

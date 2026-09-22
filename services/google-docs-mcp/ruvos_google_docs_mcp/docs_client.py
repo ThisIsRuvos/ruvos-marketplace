@@ -69,7 +69,8 @@ _DOC_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 # updateParagraphStyle stay allowed when their range uses a header or footer
 # segmentId. updateTextStyle is the foreground and character-highlight path
 # (rgbColor floats 0–1). Structured blocks compile to that key; it was already
-# allowlisted for header bold. Unknown keys are rejected so this cannot become
+# allowlisted for header bold. A page_break block compiles to insertPageBreak,
+# which is already on this list. Unknown keys are rejected so this cannot become
 # a file-upload proxy.
 ALLOWED_BATCH_REQUESTS = frozenset(
     {
@@ -239,6 +240,10 @@ async def apply_structured_body(
     Tables are inserted in their own batchUpdate, then filled from a fresh
     documents.get, because the Docs API will not honor cell insert indexes in
     the same batch as insertTable.
+
+    A ``page_break`` block is an ``insertPageBreak`` inside the text batch.
+    It consumes two UTF-16 units (the break and the newline Docs inserts
+    after it). Later text and tables in this call start after that.
 
     A ``toc`` block fails in ``validate_blocks`` before any Docs API call.
     """
