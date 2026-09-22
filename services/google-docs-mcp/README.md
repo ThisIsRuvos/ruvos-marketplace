@@ -23,7 +23,7 @@ Docs scopes are **not** added to the Chat Connect consent. `https://www.googleap
 |------|----------|-------------|
 | `create_doc` | `documents.create`, then `batchUpdate` if `blocks` is set | Create a Doc; return `documentId` + URL |
 | `get_doc` | `documents.get` | Title, URL, plain text, body outline. Headers and footers are omitted |
-| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, page breaks (`insertPageBreak`), optional text color and highlight. `{type: toc}` fails closed |
+| `replace_body` | `documents.batchUpdate` | Replace or append headings (H1–H3), paragraphs, bullets, numbered lists, tables, page breaks (`insertPageBreak`), optional text color and highlight. `{type: toc}` and `{type: horizontal_rule}` fail closed |
 | `insert_toc` | none | Fails closed. The Docs API cannot insert a native table of contents |
 | `set_header_footer` | `documents.batchUpdate` | Default vs first-page header/footer text, optional page-number slot |
 | `batch_update_doc` | `documents.batchUpdate` | Raw allowed requests on the same `documentId` (follow-up edit) |
@@ -35,7 +35,7 @@ Tables are inserted in their own `batchUpdate`, then cell text is written from a
 
 `set_header_footer` writes `header` / `footer` objects: `default` (every page, or pages after the first), `first_page` (turns on `useFirstPageHeaderFooter`), and `page_number`. `page_number: true` right-aligns the default segment with `updateParagraphStyle`. A live page-number field (`AutoText` `PAGE_NUMBER`) is kept when it is already in the segment. `documents.batchUpdate` has no request that inserts one, so a new segment reports `pageNumber.liveField: false`. Add the number in the Doc UI (Insert → Page numbers) on that segment. Headers and footers use the `documents` scope only.
 
-`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `insertPageBreak`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertPageBreak` was already on that list; a `page_break` block now compiles to it. `insertTableOfContents` is rejected: the Docs API returns HTTP 400 for that unknown name. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
+`batch_update_doc` allowlists edit request keys (`insertText`, `updateTextStyle`, `replaceAllText`, `updateParagraphStyle`, `insertTable`, `insertPageBreak`, `createHeader`, `createFooter`, `insertInlineImage`, …). `updateTextStyle` was already allowlisted. `insertPageBreak` was already on that list; a `page_break` block now compiles to it. `insertTableOfContents` and `insertHorizontalRule` are rejected: the Docs API returns HTTP 400 for those unknown names. `insertText` and `updateParagraphStyle` may target a header or footer `segmentId`. Other keys are rejected.
 
 ### Page break
 
@@ -69,6 +69,16 @@ There is no synthetic TOC and no Apps Script. No new OAuth scope. No Drive call.
 
 `get_doc` can list entries when a TOC element is already in the body. MCP did not put it there. Soft-prove steps are in the plugin README: headings via MCP, TOC via the Doc UI.
 
+### Horizontal rule
+
+The Google Docs API cannot insert a horizontal rule. The published `documents.batchUpdate` Request schema (discovery `docs.googleapis.com/$discovery/rest?version=v1`) includes `insertPageBreak` and `insertSectionBreak` and does not include `insertHorizontalRule`. `HorizontalRule` is a `ParagraphElement` that `documents.get` can return after the Doc UI inserts a line. Sending the unknown name is HTTP 400, the same class of failure as `insertTableOfContents`. `insertHorizontalRule` is not in `ALLOWED_BATCH_REQUESTS`.
+
+`{"type": "horizontal_rule"}` (aliases `hr`, `horizontal-rule`, `insert_horizontal_rule`) fails in `validate_blocks` before `documents.get` or `batchUpdate`. `batch_update_doc` rejects a raw `insertHorizontalRule` request with the same message: use Doc UI **Insert → Horizontal line** after the surrounding paragraphs are written via MCP.
+
+There is no line of underscores, no table-border substitute, and no Apps Script. No new OAuth scope. No Drive call. No re-consent. `page_break` still compiles to `insertPageBreak`. The TOC path stays fail-closed.
+
+`get_doc` reports `{type: "horizontal_rule"}` when a horizontal-line element is already in the body. MCP did not put it there. An API-inserted rule cannot be soft-proved. The plugin README says to write the paragraphs with MCP and add the line in the Doc UI.
+
 `insert_image` does not take a hosted URL. It uploads the bytes with Drive multipart (`uploadType=multipart`, 5 MiB cap), shares that staging file as anyone-with-the-link for the Docs fetch, calls `insertInlineImage`, then deletes the staging file in a `finally` path even when the insert fails. The Docs API fetches the image URI without the user token and will not accept raw bytes, so the short-lived link is required. That URL is redacted from logs. Full `drive` is not used. If Workspace policy blocks anyone-with-the-link, the insert fails closed and the staging file is still deleted when Drive allows it. Non-PHI images only until the Workspace BAA covers Docs. NFRHC and other PHI-adjacent images use the same BAA gate as Doc text.
 
 ### Out of scope / soft later
@@ -78,7 +88,6 @@ These are not first-class blocks or helpers:
 | Item | Status |
 |------|--------|
 | Live AutoText page number | Still the documented limit on `set_header_footer`. `page_number: true` right-aligns the segment. The Docs API cannot insert a new `PAGE_NUMBER` field. |
-| Horizontal rule | Not implemented. |
 | Heading bookmarks and internal links | Not implemented. |
 
 File a separate issue if one of those should become a helper.
@@ -220,9 +229,9 @@ curl -s https://google-docs-mcp.ruvos.com/health
 curl -s https://google-docs-mcp.ruvos.com/.well-known/oauth-authorization-server | jq .
 ```
 
-Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local non-PHI PNG via `insert_image`, a page break via a `page_break` block (content before and after; the UI shows a new page), and headings via MCP followed by Doc UI Insert → Table of contents. `{type: toc}` and `insert_toc` fail closed. NFRHC text and PHI-adjacent images wait on the same BAA confirmation in the plugin README. Annie confirms the follow-up edit, the visible PNG, the page break, and the TOC headings in the Doc UI. The prove-out artifact is that Doc.
+Install **Ruvos Google Docs** from the Team Marketplace and Connect as a Frans Workspace user. After `drive.file` ships, users must disconnect and reconnect so the token includes that scope. Soft-prove a non-PHI sample Doc first, including a local non-PHI PNG via `insert_image`, a page break via a `page_break` block (content before and after; the UI shows a new page), and headings via MCP followed by Doc UI Insert → Table of contents. `{type: toc}` and `insert_toc` fail closed. A horizontal rule is the same kind of limit: write the paragraphs with MCP, then Doc UI Insert → Horizontal line. `{type: horizontal_rule}` fails closed and does not draw a substitute line. NFRHC text and PHI-adjacent images wait on the same BAA confirmation in the plugin README. Annie confirms the follow-up edit, the visible PNG, the page break, and the TOC headings in the Doc UI. The prove-out artifact is that Doc.
 
-Redeploy this Cloud Run service after merge so the `page_break` block is live. Page breaks do not change OAuth scopes and do not need a reconnect. Sync the GitHub marketplace copy when the plugin README, tools, or scopes change. The redeploy and the marketplace sync are Eng follow-ups. Do not deploy from the merge request.
+Redeploy this Cloud Run service after merge so a `horizontal_rule` block fails closed on the running server. Horizontal rules do not change OAuth scopes and do not need a reconnect. `page_break` stays `insertPageBreak`. Sync the GitHub marketplace copy when the plugin README, tools, or scopes change. The redeploy and the marketplace sync are Eng follow-ups. Do not deploy from the merge request.
 
 ### Image limits
 
