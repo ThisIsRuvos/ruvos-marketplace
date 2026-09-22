@@ -17,6 +17,7 @@ import httpx
 
 from ruvos_google_docs_mcp.auth import redact_sensitive_text
 from ruvos_google_docs_mcp.blocks import (
+    NATIVE_HORIZONTAL_RULE_ERROR,
     NATIVE_TOC_ERROR,
     BlockError,
     body_end_index,
@@ -70,8 +71,9 @@ _DOC_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,128}$")
 # segmentId. updateTextStyle is the foreground and character-highlight path
 # (rgbColor floats 0–1). Structured blocks compile to that key; it was already
 # allowlisted for header bold. A page_break block compiles to insertPageBreak,
-# which is already on this list. Unknown keys are rejected so this cannot become
-# a file-upload proxy.
+# which is already on this list. insertHorizontalRule is intentionally absent:
+# the Docs API Request schema has no such field. Unknown keys are rejected so
+# this cannot become a file-upload proxy.
 ALLOWED_BATCH_REQUESTS = frozenset(
     {
         "insertText",
@@ -153,6 +155,8 @@ def validate_batch_requests(requests: Any) -> list[dict[str, Any]]:
         key = next(iter(request))
         if key == "insertTableOfContents":
             raise BlockError(NATIVE_TOC_ERROR)
+        if key == "insertHorizontalRule":
+            raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
         if key not in ALLOWED_BATCH_REQUESTS:
             raise BlockError(
                 f"requests[{index}] uses unsupported request '{key}'. "
@@ -246,6 +250,8 @@ async def apply_structured_body(
     after it). Later text and tables in this call start after that.
 
     A ``toc`` block fails in ``validate_blocks`` before any Docs API call.
+    A ``horizontal_rule`` block fails the same way. The Docs API cannot insert
+    one, so this path does not emit ``insertHorizontalRule``.
     """
     if isinstance(mode, str):
         mode = mode.strip().lower()

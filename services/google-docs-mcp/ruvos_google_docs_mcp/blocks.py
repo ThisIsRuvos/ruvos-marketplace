@@ -15,6 +15,11 @@ after that newline.
 A ``toc`` block fails closed. The Docs API has no ``batchUpdate`` field that
 inserts a native table of contents. Headings are written here; the TOC is
 Insert → Table of contents in the Doc UI.
+
+A ``horizontal_rule`` block fails closed. The Docs API Request schema has no
+``insertHorizontalRule`` field. ``HorizontalRule`` is only a paragraph element
+that ``documents.get`` can return. The line is Insert → Horizontal line in
+the Doc UI. There is no underscore run and no table-border substitute.
 """
 
 from __future__ import annotations
@@ -96,6 +101,33 @@ _TOC_BLOCK_TYPES = frozenset(
     }
 )
 
+# documents.batchUpdate Request has insertPageBreak and no insertHorizontalRule.
+# Discovery (docs.googleapis.com/$discovery/rest?version=v1) lists HorizontalRule
+# only as a ParagraphElement. An unknown request name is HTTP 400, the same
+# class of failure as insertTableOfContents. Do not build that request. Do not
+# draw a fake rule with underscores or a table border. Apps Script
+# Body.insertHorizontalRule is a different API and is not used.
+NATIVE_HORIZONTAL_RULE_ERROR = (
+    "Google Docs API cannot insert a horizontal rule. "
+    "documents.batchUpdate has no insertHorizontalRule field "
+    "(HTTP 400 unknown name, same class as insertTableOfContents). "
+    "Use Doc UI Insert → Horizontal line. "
+    "Do not substitute a line of underscores or a table border."
+)
+
+_HORIZONTAL_RULE_BLOCK_TYPES = frozenset(
+    {
+        "horizontal_rule",
+        "hr",
+        "horizontal-rule",
+        "horizontal rule",
+        "horizontalrule",
+        "insert_horizontal_rule",
+        "insert-horizontal-rule",
+        "inserthorizontalrule",
+    }
+)
+
 
 def utf16_len(text: str) -> int:
     """Docs API indexes count UTF-16 code units, not Python code points."""
@@ -126,6 +158,8 @@ def validate_blocks(blocks: Any) -> list[dict[str, Any]]:
             )
         if key in _TOC_BLOCK_TYPES:
             raise BlockError(NATIVE_TOC_ERROR)
+        if key in _HORIZONTAL_RULE_BLOCK_TYPES:
+            raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
         if key in _PAGE_BREAK_TYPES:
             _reject_page_break_payload(raw, index)
             normalized.append({"type": "page_break"})
@@ -212,6 +246,8 @@ def segment_blocks(
     for block in blocks:
         if block["type"] in _TOC_BLOCK_TYPES:
             raise BlockError(NATIVE_TOC_ERROR)
+        if block["type"] in _HORIZONTAL_RULE_BLOCK_TYPES:
+            raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
         if block["type"] == "table":
             if text_run:
                 segments.append(("text", text_run))
@@ -298,6 +334,8 @@ def compile_text_run(
         block_type = block["type"]
         if block_type in _TOC_BLOCK_TYPES:
             raise BlockError(NATIVE_TOC_ERROR)
+        if block_type in _HORIZONTAL_RULE_BLOCK_TYPES:
+            raise BlockError(NATIVE_HORIZONTAL_RULE_ERROR)
         if block_type == "page_break":
             page_breaks.append(cursor)
             continue
@@ -909,6 +947,9 @@ def _outline_from_body(document: dict[str, Any]) -> list[dict[str, Any]]:
             if _paragraph_has_page_break(paragraph):
                 flush_list()
                 outline.append({"type": "page_break"})
+            if _paragraph_has_horizontal_rule(paragraph):
+                flush_list()
+                outline.append({"type": "horizontal_rule"})
             text = _paragraph_plain_text(paragraph)
             bullet = paragraph.get("bullet")
             if isinstance(bullet, dict) and bullet.get("listId"):
@@ -971,6 +1012,13 @@ def _toc_entries(toc: dict[str, Any]) -> list[str]:
 def _paragraph_has_page_break(paragraph: dict[str, Any]) -> bool:
     for element in paragraph.get("elements") or []:
         if isinstance(element, dict) and "pageBreak" in element:
+            return True
+    return False
+
+
+def _paragraph_has_horizontal_rule(paragraph: dict[str, Any]) -> bool:
+    for element in paragraph.get("elements") or []:
+        if isinstance(element, dict) and "horizontalRule" in element:
             return True
     return False
 
