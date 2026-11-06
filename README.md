@@ -15,6 +15,7 @@ Cursor / Grok Bot **Team Marketplace** for Ruvos plugins.
 |--------|------|
 | Ruvos Google Chat | `plugins/ruvos-google-chat/` |
 | Ruvos Google Docs | `plugins/ruvos-google-docs/` |
+| Grant Getter | `plugins/grant-getter/` |
 
 ## Install (Ruvos)
 

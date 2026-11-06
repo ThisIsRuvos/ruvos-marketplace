@@ -7,7 +7,7 @@
   },
   "metadata": {
     "description": "Ruvos Team Marketplace for Cursor / Grok Bot plugins.",
-    "version": "0.13.0",
+    "version": "0.14.0",
     "pluginRoot": "plugins"
   },
   "plugins": [
@@ -21,6 +21,12 @@
       "name": "ruvos-google-docs",
       "source": "ruvos-google-docs",
       "description": "Create and edit Google Docs in place via Docs API batchUpdate (headings, lists, tables, page breaks, in-Doc heading links, text color and highlight, headers, footers, inline images via drive.file). A native table of contents is Insert → Table of contents in the Doc UI. A horizontal rule is Insert → Horizontal line in the Doc UI. A bookmark is Insert → Bookmark in the Doc UI. Ruvos OAuth DCR. Not Word, not HTML, not a markdown upload.",
+      "logo": "assets/logo.svg"
+    },
+    {
+      "name": "grant-getter",
+      "source": "grant-getter",
+      "description": "Search Grant Getter for federal, state and RHTP grants, see recommendations and saved grants, and (with Read & write) save, share and track grants. OAuth with your own Grant Getter account.",
       "logo": "assets/logo.svg"
     }
   ]
