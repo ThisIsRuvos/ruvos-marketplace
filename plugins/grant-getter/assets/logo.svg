@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="Grant Getter">
+  <rect width="192" height="192" rx="40" fill="#FFFFFF"/>
+  <rect x="44" y="36" width="104" height="120" rx="12" fill="#1F4E8C"/>
+  <rect x="62" y="60" width="68" height="8" rx="4" fill="#FFFFFF"/>
+  <rect x="62" y="78" width="68" height="8" rx="4" fill="#FFFFFF"/>
+  <rect x="62" y="96" width="44" height="8" rx="4" fill="#FFFFFF"/>
+  <circle cx="132" cy="132" r="26" fill="#2E9E5B"/>
+  <path d="M120 132l9 9 16-18" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

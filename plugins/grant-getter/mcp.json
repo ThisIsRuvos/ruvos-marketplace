@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "grant-getter": {
+      "type": "http",
+      "url": "https://grantgetter.ai/api/mcp"
+    }
+  }
+}
