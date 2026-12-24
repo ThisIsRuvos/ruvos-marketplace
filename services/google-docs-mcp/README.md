@@ -110,7 +110,7 @@ File a separate issue if one of those should become a helper.
 |---------|----------------|
 | User-scoped only | Every tool calls `get_access_token()`; no admin/act-as |
 | Fail-closed | Missing token → error; upstream errors propagate; unknown batch keys rejected |
-| Redirect allowlist (exact) | `http://localhost:8787/callback`, `https://www.cursor.com/agents/mcp/oauth/callback` |
+| Redirect allowlist (exact) | `http://localhost:8787/callback`, `https://www.cursor.com/agents/mcp/oauth/callback`, `https://claude.ai/api/mcp/auth_callback` |
 | State/nonce + PKCE | FastMCP OAuthProxy |
 | Tokens encrypted at rest | Fernet-wrapped storage |
 | No secrets in logs | Log redaction filter |
