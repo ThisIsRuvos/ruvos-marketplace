@@ -1,0 +1,14 @@
+{
+  "name": "ruvos-google-chat",
+  "version": "0.5.6",
+  "description": "Search spaces, resolve people, open DMs, read and send Google Chat messages (user send + App Send) with edit/delete for user-authored messages via Ruvos OAuth middle-layer MCP. No Google client secrets in Cursor — DCR on our Authorization Server.",
+  "author": {
+    "name": "Ruvos",
+    "email": "frans@ruvos.com"
+  },
+  "homepage": "https://github.com/ThisIsRuvos/ruvos-marketplace",
+  "repository": "https://github.com/ThisIsRuvos/ruvos-marketplace",
+  "license": "MIT",
+  "keywords": ["google-chat", "chat", "mcp", "ruvos", "oauth"],
+  "mcpServers": "./.mcp.json"
+}

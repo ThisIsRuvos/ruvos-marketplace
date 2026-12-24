@@ -1,0 +1,34 @@
+{
+  "name": "ruvos-marketplace",
+  "owner": {
+    "name": "Ruvos",
+    "email": "frans@ruvos.com"
+  },
+  "metadata": {
+    "description": "Ruvos Team Marketplace for Claude, Cursor, and Grok Bot plugins.",
+    "version": "0.14.0"
+  },
+  "plugins": [
+    {
+      "name": "ruvos-google-chat",
+      "source": "./plugins/ruvos-google-chat",
+      "description": "Search spaces, resolve people, open DMs, read and send Google Chat via Ruvos OAuth middle-layer MCP (DCR).",
+      "category": "productivity",
+      "tags": ["google-chat", "mcp", "ruvos"]
+    },
+    {
+      "name": "ruvos-google-docs",
+      "source": "./plugins/ruvos-google-docs",
+      "description": "Create and edit Google Docs in place via Docs API batchUpdate (headings, lists, tables, page breaks, in-Doc heading links, text color and highlight, headers, footers, inline images via drive.file). A native table of contents is Insert → Table of contents in the Doc UI. A horizontal rule is Insert → Horizontal line in the Doc UI. A bookmark is Insert → Bookmark in the Doc UI. Ruvos OAuth DCR. Not Word, not HTML, not a markdown upload.",
+      "category": "productivity",
+      "tags": ["google-docs", "mcp", "ruvos"]
+    },
+    {
+      "name": "grant-getter",
+      "source": "./plugins/grant-getter",
+      "description": "Search Grant Getter for federal, state and RHTP grants, see recommendations and saved grants, and (with Read & write) save, share and track grants. OAuth with your own Grant Getter account.",
+      "category": "productivity",
+      "tags": ["grants", "mcp", "ruvos"]
+    }
+  ]
+}

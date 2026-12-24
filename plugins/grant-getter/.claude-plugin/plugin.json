@@ -1,0 +1,14 @@
+{
+  "name": "grant-getter",
+  "version": "0.1.0",
+  "description": "Search Grant Getter for federal, state and RHTP grant opportunities, open grant details, and see your recommendations, saved grants and notifications. With Read & write access it can also save, hide and share grants, track applications and update keyword profiles. Signs in with your own Grant Getter account over OAuth.",
+  "author": {
+    "name": "Ruvos",
+    "email": "frans@ruvos.com"
+  },
+  "homepage": "https://grantgetter.ai/connect",
+  "repository": "https://github.com/ThisIsRuvos/ruvos-marketplace",
+  "license": "MIT",
+  "keywords": ["grants", "grant-getter", "funding", "mcp", "ruvos", "oauth"],
+  "mcpServers": "./.mcp.json"
+}
