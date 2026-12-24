@@ -20,10 +20,11 @@ DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 OAUTH_SCOPES: tuple[str, ...] = OPENID_SCOPES + (DOCUMENTS_SCOPE, DRIVE_FILE_SCOPE)
 
-# Cursor MCP OAuth redirect URIs — exact-match allowlist, same as Google Chat.
+# Exact-match allowlist for Cursor and hosted Claude MCP OAuth callbacks (no wildcards).
 CURSOR_REDIRECT_URIS: tuple[str, ...] = (
     "http://localhost:8787/callback",
     "https://www.cursor.com/agents/mcp/oauth/callback",
+    "https://claude.ai/api/mcp/auth_callback",
 )
 
 DOCS_API_URL = "https://docs.googleapis.com/v1"
