@@ -33,10 +33,11 @@ OAUTH_SCOPES: tuple[str, ...] = CHAT_MIN_SCOPES + (
     CHAT_MESSAGES_SCOPE,
 )
 
-# Cursor MCP OAuth redirect URIs — exact-match allowlist only.
+# Exact-match allowlist for Cursor and hosted Claude MCP OAuth callbacks (no wildcards).
 CURSOR_REDIRECT_URIS: tuple[str, ...] = (
     "http://localhost:8787/callback",
     "https://www.cursor.com/agents/mcp/oauth/callback",
+    "https://claude.ai/api/mcp/auth_callback",
 )
 
 CHATMCP_URL = "https://chatmcp.googleapis.com/mcp/v1"

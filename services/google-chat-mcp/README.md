@@ -61,7 +61,7 @@ Interactive Chat app features (slash commands, cards, webhooks) are **not** expo
 | User-scoped only | Every tool calls `get_access_token()`; no admin/act-as endpoints |
 | Fail-closed | Missing/invalid token → 401; upstream errors propagate |
 | No cross-user act-as | Token subject bound per request; no impersonation API |
-| Redirect allowlist (exact) | `http://localhost:8787/callback`, `https://www.cursor.com/agents/mcp/oauth/callback` |
+| Redirect allowlist (exact) | `http://localhost:8787/callback`, `https://www.cursor.com/agents/mcp/oauth/callback`, `https://claude.ai/api/mcp/auth_callback` |
 | State/nonce + PKCE | FastMCP OAuthProxy (dual PKCE, consent binding cookie) |
 | Tokens encrypted at rest | Fernet-wrapped storage; per-user upstream token sets |
 | No secrets in logs | Log redaction filter strips token-like substrings |
