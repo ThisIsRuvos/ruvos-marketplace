@@ -61,7 +61,7 @@ def build_auth_provider(settings: Settings) -> GoogleProvider:
 
     Security locks:
     - User-scoped upstream tokens (no shared broker token)
-    - Exact-match Cursor redirect allowlist
+    - Exact-match Cursor/Claude redirect allowlist
     - Encrypted per-user token storage at rest
     - Upstream revocation on disconnect (configured in server.py)
     - Consent screen on every authorization (confused-deputy defense)
